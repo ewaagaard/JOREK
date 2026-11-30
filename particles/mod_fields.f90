@@ -362,7 +362,7 @@ subroutine calc_NeTeTi(fields,time,i_elm,st,phi,                   &
       if (present(grad_T_e)) grad_T_e = grad_of(ii_Te, inv_xjac, inv_R, R_s, R_t, R_phi, Z_s, Z_t, Z_phi, P_s, P_t, P_phi, T_norm)
     end if
     
-    if(present(grad_raw_n_e)) grad_raw_n_e = grad_of(1, inv_xjac, inv_R, R_s, R_t, Z_s, Z_t, P_s, P_t, P_phi, n_norm)
+    if(present(grad_raw_n_e)) grad_raw_n_e = grad_of(1, inv_xjac, inv_R, R_s, R_t, R_phi, Z_s, Z_t, Z_phi, P_s, P_t, P_phi, n_norm)
 
   end if
 
@@ -370,17 +370,21 @@ subroutine calc_NeTeTi(fields,time,i_elm,st,phi,                   &
   contains
 
     ! Helper function using suffix to avoid masking parent variables
-    pure function grad_of(ii_, inv_xjac_, inv_R_, R_s_, R_t_, Z_s_, Z_t_, &
+    pure function grad_of(ii_, inv_xjac_, inv_R_, R_s_, R_t_, R_phi_, Z_s_, Z_t_, Z_phi_, &
                           P_s_, P_t_, P_phi_, norm_) result(g)
       integer, intent(in)             :: ii_
       real*8, intent(in)              :: inv_xjac_, inv_R_, norm_
-      real*8, intent(in)              :: R_s_, R_t_, Z_s_, Z_t_
+      real*8, intent(in)              :: R_s_, R_t_, R_phi_, Z_s_, Z_t_, Z_phi_
       real*8, intent(in)              :: P_s_(:), P_t_(:), P_phi_(:)
       real*8                          :: g(3)
-  
-      g(1) = norm_ * ((  P_s_(ii_) * Z_t_ - P_t_(ii_) * Z_s_) * inv_xjac_)
-      g(2) = norm_ * ((- P_s_(ii_) * R_t_ + P_t_(ii_) * R_s_) * inv_xjac_)
-      g(3) = norm_ * (   P_phi_(ii_) * inv_R_ )
+
+      g(1) = (  P_s_(ii_) * Z_t_ - P_t_(ii_) * Z_s_) * inv_xjac_  ! derivative in R
+      g(2) = (- P_s_(ii_) * R_t_ + P_t_(ii_) * R_s_) * inv_xjac_  ! derivative in Z
+      g(3) =    P_phi_(ii_) - R_phi_ * g(1) - Z_phi_ * g(2)        ! derivative in phi
+
+      ! Normalizations
+      g = g * norm_
+      g(3) = g(3) * inv_R_
     end function grad_of
 
 end subroutine calc_NeTeTi
@@ -397,45 +401,14 @@ subroutine calc_vpar(fields, time, i_elm, st, phi, vpar)
 
   real*8, dimension(1) :: P, P_s, P_t, P_phi, P_time
   real*8               :: R, R_s, R_t, Z, Z_s, Z_t, xjac
-#if STELLARATOR_MODEL
-  real*8               :: R_phi, Z_phi
-#endif
-  real*8               :: T_norm !< temperature normalisation
   real*8               :: v_norm !< vpar normalisation
 
-#if STELLARATOR_MODEL
-  call fields%interp_PRZP_1(time,i_elm,[5,6,7],3,st(1),st(2),phi,P,P_s,P_t,P_phi,P_time,R,R_s,R_t,R_phi,Z,Z_s,Z_t,Z_phi)
-#elif (JOREK_MODEL == 400)
-  ! electron temperature
-  call fields%interp_PRZ(time,i_elm,[5,8,7],3,st(1),st(2),phi,P,P_s,P_t,P_phi,P_time,R,R_s,R_t,Z,Z_s,Z_t)
-#else
-  ! electron temperature + ion temperature (assumed equal)
-  call fields%interp_PRZ(time,i_elm,[5,6,7],3,st(1),st(2),phi,P,P_s,P_t,P_phi,P_time,R,R_s,R_t,Z,Z_s,Z_t)
-#endif
-
-  n_e = max(central_density * P(1) * 1d20,1d16)                           ! plasma density [1/m^3], capped against negative
-  T_norm = (1.d0/K_BOLTZ/(2.d0*MU_ZERO*central_density*1.d20))
-#if (JOREK_MODEL == 400)
-  T_norm = T_norm*2.d0 ! P(1) contains the electron temperature, reverse previous correction
-#endif
-  T_e = max(P(2)*T_norm, 1.d0) ! temperature capped against going negative
+  call fields%interp_PRZ(time,i_elm,[var_vpar],1,st(1),st(2),phi,P,P_s,P_t,P_phi,P_time,R,R_s,R_t,Z,Z_s,Z_t)
 
   v_norm = 1.d0/sqrt(MU_ZERO*central_mass*central_density*1.d20*atomic_mass_unit)
-  vpar = P(3)*v_norm !note that it should still be multiplied by the norm of the B field to be si
+  vpar = P(1)*v_norm
 
-  if (present(grad_T_e)) then
-
-    xjac = jac(R_s,R_t,Z_s,Z_t)
-    grad_T_e(1:2) = [(  P_s(2) * Z_t - P_t(2) * Z_s ) / xjac, &
-                     (- P_s(2) * R_t + P_t(2) * R_s ) / xjac]
-#if STELLARATOR_MODEL
-    grad_T_e(3)   = (P_phi(2) - R_phi*grad_T_e(1) - Z_phi*grad_T_e(2)) / R ! division by R to get correct units
-#else
-    grad_T_e(3)   = P_phi(2)/R
-#endif
-    grad_T_e = T_norm * grad_T_e
-  end if
-end subroutine calc_NeTevpar
+end subroutine calc_vpar
 
 !> Calculate densities and temperature(s) for all species including ions
 !> For impurities, coronal equilibrium is assumed. Note that you will need adas data to be initialized first
