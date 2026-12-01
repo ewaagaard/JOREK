@@ -377,6 +377,7 @@ subroutine calc_NeTeTi(fields,time,i_elm,st,phi,                   &
       real*8, intent(in)              :: R_s_, R_t_, R_phi_, Z_s_, Z_t_, Z_phi_
       real*8, intent(in)              :: P_s_(:), P_t_(:), P_phi_(:)
       real*8                          :: g(3)
+      real*8                          :: dR, dZ
 
       dR = (  P_s_(ii_) * Z_t_ - P_t_(ii_) * Z_s_) * inv_xjac_  ! raw derivative in R
       dZ = (- P_s_(ii_) * R_t_ + P_t_(ii_) * R_s_) * inv_xjac_  ! raw derivative in Z
