@@ -378,13 +378,13 @@ subroutine calc_NeTeTi(fields,time,i_elm,st,phi,                   &
       real*8, intent(in)              :: P_s_(:), P_t_(:), P_phi_(:)
       real*8                          :: g(3)
 
-      g(1) = (  P_s_(ii_) * Z_t_ - P_t_(ii_) * Z_s_) * inv_xjac_  ! derivative in R
-      g(2) = (- P_s_(ii_) * R_t_ + P_t_(ii_) * R_s_) * inv_xjac_  ! derivative in Z
-      g(3) =    P_phi_(ii_) - R_phi_ * g(1) - Z_phi_ * g(2)        ! derivative in phi
+      dR = (  P_s_(ii_) * Z_t_ - P_t_(ii_) * Z_s_) * inv_xjac_  ! raw derivative in R
+      dZ = (- P_s_(ii_) * R_t_ + P_t_(ii_) * R_s_) * inv_xjac_  ! raw derivative in Z
 
-      ! Normalizations
-      g = g * norm_
-      g(3) = g(3) * inv_R_
+      ! for stellarators d/dphi is taken at fixed (R,Z) (chain rule, raw units)
+      g(1) = norm_ * ((  P_s_(ii_) * Z_t_ - P_t_(ii_) * Z_s_) * inv_xjac_)
+      g(2) = norm_ * ((- P_s_(ii_) * R_t_ + P_t_(ii_) * R_s_) * inv_xjac_)
+      g(3) = norm_ * ((P_phi_(ii_) - R_phi_ * dR - Z_phi_ * dZ) * inv_R_)
     end function grad_of
 
 end subroutine calc_NeTeTi
