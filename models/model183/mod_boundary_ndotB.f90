@@ -85,7 +85,7 @@ subroutine finalize_boundary_ndotB()
   use corr_neg,       only: corr_neg_temp, dcorr_neg_temp_dT
   use constants, only: PI
   use phys_module,    only: GAMMA, T_min
-  use mod_model_settings, only: var_T, var_Vpar
+  use mod_model_settings, only: var_T, var_Ti, var_Te, var_Vpar
   implicit none
   integer :: i, mp, in, ierr, my_id, n_nodes_loc, n_plane_loc, n_tor_loc, n_with_data
   real*8  :: phi, ndotB_val, cos_n, sin_n
@@ -93,6 +93,7 @@ subroutine finalize_boundary_ndotB()
   real*8  :: ndotB_min, ndotB_max, ndotB_sum
   real*8, allocatable :: ndotB_plane_global(:,:), count_plane_global(:,:), Bmag_plane_global(:,:)
   real*8, allocatable :: cs_pl(:), dcs_pl(:)            ! per-plane sound speed and d(cs)/d(T_0 dof)
+  real*8, allocatable :: T_dof(:)                       ! temperature coefficients of this node (2T: Ti + Te)
   real*8  :: T_pl
   real*8  :: Bmag_val
   real*8  :: cs_min, cs_max, Tw_min, Tw_max
@@ -112,6 +113,7 @@ subroutine finalize_boundary_ndotB()
   allocate(count_plane_global(n_nodes_loc, n_plane_loc))
   allocate(Bmag_plane_global(n_nodes_loc, n_plane_loc))
   allocate(cs_pl(n_plane_loc), dcs_pl(n_plane_loc))
+  allocate(T_dof(n_tor_loc))
 
   call MPI_Allreduce(ndotB_per_node_plane, ndotB_plane_global, n_nodes_loc*n_plane_loc, &
                       MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, ierr)
@@ -151,44 +153,40 @@ subroutine finalize_boundary_ndotB()
     enddo
 
     ! Local sound speed: always from the node's own T DOF, floor-corrected
-    ! near zero. 2T not yet implemented, use floor value as placeholder
+    ! near zero. 2T: T = Ti + Te, corrected as a sum (same threshold as 1T)
     if (var_T .gt. 0) then
-      T_local         = corr_neg_temp(node_list%node(i)%values(1,1,var_T))
-      dT_local_dT_DOF = dcorr_neg_temp_dT(node_list%node(i)%values(1,1,var_T))
-    else
-      T_local         = T_min                 ! 2T placeholder: check_sbc_settings aborts for sheath BC + with_TiTe
-      dT_local_dT_DOF = 0.d0
+      T_dof(:) = node_list%node(i)%values(1:n_tor_loc,1,var_T)
+    else                                                 ! 2T: c_s from Ti + Te
+      T_dof(:) = node_list%node(i)%values(1:n_tor_loc,1,var_Ti) + node_list%node(i)%values(1:n_tor_loc,1,var_Te)
     endif
+    T_local         = corr_neg_temp(T_dof(1))
+    dT_local_dT_DOF = dcorr_neg_temp_dT(T_dof(1))
 
-    ! Node-average sound speed (diagnostic print and 2T placeholder only)
+    ! Node-average sound speed (diagnostic print only)
     cs = sqrt(GAMMA * max(T_local, T_min))
 
-    ! sound speed from local temperature
+    ! sound speed from local temperature (2T: T_pl = Ti + Te in this plane)
     do mp = 1, n_plane_loc
-      if (var_T .gt. 0) then
-        phi  = 2.d0*PI*dble(mp-1)/dble(n_plane_loc*n_period)
-        T_pl = node_list%node(i)%values(1,1,var_T)
-        do in = 2, n_tor_loc
-          if (mod(in,2) == 0) then
-            T_pl = T_pl + node_list%node(i)%values(in,1,var_T)*cos(dble(in/2)*dble(n_period)*phi)
-          else
-            T_pl = T_pl + node_list%node(i)%values(in,1,var_T)*sin(dble(in/2)*dble(n_period)*phi)   ! fluid basis +sin
-          endif
-        enddo
-        ! c_s = sqrt(GAMMA*max(T, T_min)) as in the model-600 Mach-1 BC; the derivative is zero where the floor is active
-        cs_pl(mp)  = sqrt(GAMMA*max(corr_neg_temp(T_pl), T_min))
-        if (corr_neg_temp(T_pl) > T_min) then
-          dcs_pl(mp) = GAMMA/(2.d0*cs_pl(mp)) * dcorr_neg_temp_dT(T_pl)
+      phi  = 2.d0*PI*dble(mp-1)/dble(n_plane_loc*n_period)
+      T_pl = T_dof(1)
+      do in = 2, n_tor_loc
+        if (mod(in,2) == 0) then
+          T_pl = T_pl + T_dof(in)*cos(dble(in/2)*dble(n_period)*phi)
         else
-          dcs_pl(mp) = 0.d0
+          T_pl = T_pl + T_dof(in)*sin(dble(in/2)*dble(n_period)*phi)   ! fluid basis +sin
         endif
-        if (count_plane_global(i,mp) > 0.5d0) then        ! wall nodes only
-          Tw_min = min(Tw_min, T_pl);      Tw_max = max(Tw_max, T_pl)
-          cs_min = min(cs_min, cs_pl(mp)); cs_max = max(cs_max, cs_pl(mp))
-        endif
-      else                                                 ! 2T placeholder, here too
-        cs_pl(mp)  = cs
+      enddo
+      ! c_s = sqrt(GAMMA*max(T, T_min)) as in the model-600 Mach-1 BC; the derivative is zero where the floor is active
+      ! 2T: d(c_s)/d(Ti) = d(c_s)/d(Te) = dcs_pl, one value serves both columns
+      cs_pl(mp)  = sqrt(GAMMA*max(corr_neg_temp(T_pl), T_min))
+      if (corr_neg_temp(T_pl) > T_min) then
+        dcs_pl(mp) = GAMMA/(2.d0*cs_pl(mp)) * dcorr_neg_temp_dT(T_pl)
+      else
         dcs_pl(mp) = 0.d0
+      endif
+      if (count_plane_global(i,mp) > 0.5d0) then        ! wall nodes only
+        Tw_min = min(Tw_min, T_pl);      Tw_max = max(Tw_max, T_pl)
+        cs_min = min(cs_min, cs_pl(mp)); cs_max = max(cs_max, cs_pl(mp))
       endif
     enddo
 
@@ -202,7 +200,7 @@ subroutine finalize_boundary_ndotB()
         vpar_target_val     = cs_pl(mp)  * sbc_factor(ndotB_val) / Bmag_val
 
         ! T derivative with chain rule
-        dvpar_target_dT_val = dcs_pl(mp) * sbc_factor(ndotB_val) / Bmag_val     ! d/d(T_0 dof): dT_pl/dT_0 = 1
+        dvpar_target_dT_val = dcs_pl(mp) * sbc_factor(ndotB_val) / Bmag_val     ! d/d(T_0 dof): dT_pl/dT_0 = 1 (2T: Ti_0 or Te_0)
         
         ! Fourier coefficient for mode (in-1) [0-indexed internally]
         ! in=1 is n=0 mode (constant), in=2 is n=1 mode, etc.
@@ -264,7 +262,7 @@ subroutine finalize_boundary_ndotB()
     close(77); dumped = .true.
   endif
 
-  deallocate(ndotB_plane_global, count_plane_global, Bmag_plane_global, cs_pl, dcs_pl)
+  deallocate(ndotB_plane_global, count_plane_global, Bmag_plane_global, cs_pl, dcs_pl, T_dof)
 
   if (my_id == 0 .and. n_with_data > 0) then
     write(*,'(A,I6,A,E12.4,A,E12.4,A,E12.4)') &
@@ -296,6 +294,7 @@ subroutine check_sbc_settings(my_id, node_list)
   type(type_node_list),  intent(in) :: node_list
   logical, save :: done = .false.
   logical :: has_type(max_bnd_types), fatal
+  logical :: nat_T, both_T    ! natural / natural+Dirichlet for the temperature variable(s) of this build
   integer :: i, t, ierr
 
   if (done .or. my_id /= 0) return
@@ -310,9 +309,17 @@ subroutine check_sbc_settings(my_id, node_list)
   fatal = .false.
   do t = 1, max_bnd_types
     if (.not. has_type(t)) cycle
-    if (with_TiTe .and. ((bcs(t)%mach1 .and. with_vpar) .or. bcs(t)%natural%rho .or. bcs(t)%natural%T)) then
-      write(*,'(A,I3,A)') "FATAL: model 183 sheath BC on boundary type", t, " is not implemented for with_TiTe (2T)."
-      fatal = .true.
+    ! temperature switches as in model 600: 1T -> %T; 2T -> %Ti, %Te (%T is not used with with_TiTe)
+    if (with_TiTe) then
+      nat_T  = bcs(t)%natural%Ti .or. bcs(t)%natural%Te
+      both_T = (bcs(t)%natural%Ti .and. bcs(t)%dirichlet%Ti) .or. (bcs(t)%natural%Te .and. bcs(t)%dirichlet%Te)
+      if (bcs(t)%natural%T .and. .not. nat_T) then
+        write(*,'(A,I3,A)') "WARNING: bcs(", t, ")%natural%T is not used with with_TiTe: set natural%Ti/Te (and"
+        write(*,'(A)')      "  dirichlet%Ti/Te = .f.) for the sheath heat flux."
+      endif
+    else
+      nat_T  = bcs(t)%natural%T
+      both_T = bcs(t)%natural%T .and. bcs(t)%dirichlet%T
     endif
     if (bcs(t)%mach1 .and. with_vpar) then
       if (.not. bc_natural_open) then
@@ -326,11 +333,12 @@ subroutine check_sbc_settings(my_id, node_list)
         fatal = .true.
       endif
     endif
-    if ((bcs(t)%natural%rho .or. bcs(t)%natural%T) .and. .not. bc_natural_open) then
-      write(*,'(A,I3,A)') "WARNING: bcs(", t, ")%natural%rho/T set but bc_natural_open=.f.: no sheath flux is applied."
+    if ((bcs(t)%natural%rho .or. nat_T) .and. .not. bc_natural_open) then
+      write(*,'(A,I3,A)') "WARNING: bcs(", t, ")%natural%rho/T/Ti/Te set but bc_natural_open=.f.: no sheath flux is applied."
     endif
-    if ((bcs(t)%natural%rho .and. bcs(t)%dirichlet%rho) .or. (bcs(t)%natural%T .and. bcs(t)%dirichlet%T)) then
-      write(*,'(A,I3,A)') "WARNING: bcs(", t, ")%natural and %dirichlet both set for rho or T: Dirichlet wins, no sheath flux."
+    if ((bcs(t)%natural%rho .and. bcs(t)%dirichlet%rho) .or. both_T) then
+      write(*,'(A,I3,A)') "WARNING: bcs(", t, ")%natural and %dirichlet both set for rho, T, Ti or Te: "// &
+                          "Dirichlet wins, no sheath flux."
     endif
     if (bcs(t)%natural%rho .and. .not. bcs(t)%dirichlet%rho .and. bc_natural_open .and. rho_min_neg < 0.d0) then
       write(*,'(A,I3,A,ES10.3)') "WARNING: bcs(", t, ")%natural%rho with rho_min_neg not set: corr_neg_dens uses rho_1 =", rho_1
@@ -403,6 +411,7 @@ end function get_vpar_target_for_column
 function get_vpar_target_dT_for_column(inode, in) result(vpar_target_dT)
   !---------------------------------------------------------------------------
   ! Return target_T for derivatives, for JOREK column index 'in' at boundary node.
+  ! 2T: c_s depends on Ti + Te, so this is the derivative w.r.t. Ti and w.r.t. Te alike.
   implicit none
   integer, intent(in) :: inode, in
   real*8 :: vpar_target_dT

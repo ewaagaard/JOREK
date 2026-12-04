@@ -15,7 +15,7 @@ use nodes_elements
 use mod_chi
 use mod_boundary_ndotB, only: accumulate_ndotB_at_node_plane
 use mod_interp, only: interp_gvec, interp_RZP
-use mod_model_settings, only: var_Psi, var_zj, var_rho, var_T, with_vpar
+use mod_model_settings, only: var_Psi, var_zj, var_rho, var_T, var_Ti, var_Te, with_vpar
 use corr_neg, only: corr_neg_temp, corr_neg_dens, dcorr_neg_temp_dT, dcorr_neg_dens_drho
 implicit none
 
@@ -38,6 +38,7 @@ logical, save :: orient_printed = .false. ! to check orientation
 integer :: vertex2(2), direction_perp(2), i, i2, i3, j, j2, j3, k, l, ms, mp, im, in, index_ij, index_kl, ij3, kl1, kl3, n_tor_local
 integer :: ij5, kl5  ! For particle flux SBC
 integer :: ij6, kl6  ! For heat flux SBC
+integer :: ij_Ti, ij_Te, kl_Ti, kl_Te  ! For heat flux SBC, 2T
 real*8  :: element_size_ij, element_size_kl, element_size_perp, BigR, phi, Bv2, dl, xjac, xjac_x, xjac_y, grad_chi(3), grad_Bv2(3)
 real*8  :: Psi0_x, Psi0_y, Psi0_phi, Psi0_xx, Psi0_yy, Psi0_xy, Psi0_xphi, Psi0_yphi, Psi0_phiphi, Psi0_px, Psi0_py, Lap_Psi0
 real*8  :: grad_Psi0(3), grad_Psi(3), Bv_parderiv_Bv_parderiv_Psi0, div_Bv2_pgrad_Psi0, v, rhs_ij_3, amat_31, amat_33, zbig, x_p_x
@@ -49,7 +50,8 @@ real*8  :: Psi_x, Psi_y, Psi_phi, Psi_xx, Psi_yy, Psi_xy, Psi_xphi, Psi_yphi, Ps
 real*8, dimension(n_plane,n_gauss) :: x_g, x_s, x_t, x_p, x_ss, x_tt, x_st, x_sp, x_tp, x_pp
 real*8, dimension(n_plane,n_gauss) :: y_g, y_s, y_t, y_p, y_ss, y_tt, y_st, y_sp, y_tp, y_pp
 real*8, dimension(n_plane,n_gauss) :: Psi0_s, Psi0_t, Psi0_p, Psi0_ss, Psi0_tt, Psi0_st, Psi0_sp, Psi0_tp, Psi0_pp, zj0
-real*8, dimension(n_plane,n_gauss) :: rho0_interp, T0_interp  ! For particle flux SBC
+real*8, dimension(n_plane,n_gauss) :: rho0_interp, T0_interp  ! For particle flux SBC (2T: T0_interp = Ti + Te)
+real*8, dimension(n_plane,n_gauss) :: Ti0_interp, Te0_interp  ! 2T: for the Ti, Te heat flux rows
 
 real*8, dimension(n_vertex_max,n_order+1,n_gauss) :: H1_full, H1_s_full, H1_t_full, H1_ss_full, H1_tt_full, H1_st_full
 
@@ -67,6 +69,8 @@ real*8 :: bdotn_nodal1, bdotn_nodal2, Bmag_nodal1, Bmag_nodal2
 real*8  :: rhs_ij_5, cs_local, rho_local, abs_ndotB, g_rho, s_min, a_bohm
 real*8  :: drho_local, dT_local  ! d(rho_local)/d(rho), d(T_local)/d(T) of the corr_neg functions
 logical :: sbc_rho, sbc_T   ! natural (sheath) rho / T flux on this boundary element, from bcs() as in model 600
+real*8  :: Ti_local, Te_local, dTi_local, dTe_local  ! 2T: corr_neg_temp(Ti), corr_neg_temp(Te) and derivatives
+logical :: sbc_Ti, sbc_Te, sbc_heat  ! 2T: Ti / Te heat flux row; sbc_heat: any heat flux row
 
 type(type_node) :: nodes2(2), tmp_node
 
@@ -86,7 +90,14 @@ if (with_vpar .and. (bcs(nodes(1)%boundary)%mach1 .or. bcs(nodes(2)%boundary)%ma
 
 ! --- Sheath particle/heat flux if either node's boundary type has a natural BC (model-600 rule: whole element)
 sbc_rho = bcs(nodes(1)%boundary)%natural%rho .or. bcs(nodes(2)%boundary)%natural%rho
-sbc_T   = bcs(nodes(1)%boundary)%natural%T   .or. bcs(nodes(2)%boundary)%natural%T
+sbc_T = .false.; sbc_Ti = .false.; sbc_Te = .false.
+if (var_T .gt. 0) then
+  sbc_T   = bcs(nodes(1)%boundary)%natural%T   .or. bcs(nodes(2)%boundary)%natural%T
+else          ! 2T: one heat flux row per species, switched by natural%Ti / natural%Te as in model 600
+  sbc_Ti  = bcs(nodes(1)%boundary)%natural%Ti  .or. bcs(nodes(2)%boundary)%natural%Ti
+  sbc_Te  = bcs(nodes(1)%boundary)%natural%Te  .or. bcs(nodes(2)%boundary)%natural%Te
+endif
+sbc_heat = sbc_T .or. sbc_Ti .or. sbc_Te
 
 !--------------------- reorder the nodes to have the same direction as full element (maybe not necesary)
 if ((vertex(1) .eq. 3) .and. (vertex(2) .eq. 4)) then
@@ -141,7 +152,7 @@ x_g = 0.d0; x_s = 0.d0; x_t = 0.d0; x_p = 0.d0; x_ss = 0.d0; x_tt = 0.d0; x_st =
 y_g = 0.d0; y_s = 0.d0; y_t = 0.d0; y_p = 0.d0; y_ss = 0.d0; y_tt = 0.d0; y_st = 0.d0; y_sp = 0.d0; y_tp = 0.d0; y_pp = 0.d0
 Psi0_s = 0.d0; Psi0_t = 0.d0; Psi0_p = 0.d0; Psi0_ss = 0.d0; Psi0_tt = 0.d0
 Psi0_st = 0.d0; Psi0_sp = 0.d0; Psi0_tp = 0.d0; Psi0_pp = 0.d0; zj0 = 0.d0
-rho0_interp = 0.d0; T0_interp = 0.d0  ! Initialize for particle flux SBC
+rho0_interp = 0.d0; T0_interp = 0.d0; Ti0_interp = 0.d0; Te0_interp = 0.d0  ! Initialize for particle flux SBC
 H1_full = 0.d0; H1_s_full = 0.d0; H1_t_full = 0.d0; H1_ss_full = 0.d0; H1_tt_full = 0.d0; H1_st_full = 0.d0
 
 direction_perp(1) = 6/direction(2)     ! =3 if direction(2)=2, =2 if direction(2)=3
@@ -218,12 +229,17 @@ do i=1,2    ! sum over 2 verices
           rho0_interp(mp,ms) = rho0_interp(mp,ms) + nodes(i)%values(in,j2,var_rho)*element_size_ij*H1(i,j,ms)*HZ(in,mp)
           if (var_T .gt. 0) then
             T0_interp(mp,ms) = T0_interp(mp,ms) + nodes(i)%values(in,j2,var_T)*element_size_ij*H1(i,j,ms)*HZ(in,mp)
+          else
+            Ti0_interp(mp,ms) = Ti0_interp(mp,ms) + nodes(i)%values(in,j2,var_Ti)*element_size_ij*H1(i,j,ms)*HZ(in,mp)
+            Te0_interp(mp,ms) = Te0_interp(mp,ms) + nodes(i)%values(in,j2,var_Te)*element_size_ij*H1(i,j,ms)*HZ(in,mp)
           endif
         end do
       end do
     end do
   end do
 end do
+
+if (var_T .le. 0) T0_interp = Ti0_interp + Te0_interp   ! 2T: c_s from Ti + Te
 
 ndotB_num1 = 0.d0; ndotB_num2 = 0.d0
 ndotB_den1 = 0.d0; ndotB_den2 = 0.d0
@@ -350,15 +366,21 @@ do ms=1,n_gauss
     div_Bv2_pgrad_Psi0 = Bv2*Lap_Psi0 + dot_product(grad_Bv2,grad_Psi0) - Bv_parderiv_Bv_parderiv_Psi0
     
     ! Particle flux SBC: pre-compute values that depend only on (mp,ms) Gauss point
-    if (sbc_rho .or. sbc_T) then
+    if (sbc_rho .or. sbc_heat) then
       rho_local = corr_neg_dens(rho0_interp(mp,ms))
-      T_local = corr_neg_temp(T0_interp(mp,ms))
+      T_local = corr_neg_temp(T0_interp(mp,ms))                   ! 2T: of Ti + Te, so Ti = Te = T/2 gives the 1T c_s
       drho_local = dcorr_neg_dens_drho(rho0_interp(mp,ms))
       dT_local   = dcorr_neg_temp_dT(T0_interp(mp,ms))
       cs_local = sqrt(GAMMA * T_local)
       s_min     = sin(min_sheath_angle*PI/180.d0)
       abs_ndotB = abs(bdotn_normalized) + s_min                   ! heat flux: |b.n| plus minimum-angle floor
       g_rho     = a_bohm*abs(bdotn_normalized) + s_min            ! particle flux: wall factor, see a_bohm
+      if (var_T .le. 0) then                                      ! 2T: temperature factor of the Ti, Te heat flux rows
+        Ti_local  = corr_neg_temp(Ti0_interp(mp,ms))
+        dTi_local = dcorr_neg_temp_dT(Ti0_interp(mp,ms))
+        Te_local  = corr_neg_temp(Te0_interp(mp,ms))
+        dTe_local = dcorr_neg_temp_dT(Te0_interp(mp,ms))
+      endif
     else
       rho_local = 0.d0
       T_local = 0.d0
@@ -367,6 +389,7 @@ do ms=1,n_gauss
       cs_local = 0.d0
       abs_ndotB = 0.d0
       g_rho = 0.d0
+      Ti_local = 0.d0; dTi_local = 0.d0; Te_local = 0.d0; dTe_local = 0.d0
     endif
     
     do i=1,2
@@ -391,7 +414,7 @@ do ms=1,n_gauss
           ! Formula: rhs = - v * rho * cs * g_rho * BigR * dl * tstep, g_rho = a_bohm*|b.n| + sin(min_sheath_angle)
 
           if (sbc_rho) then
-            ! RHS row of var_rho (single-temperature only: construct_matrix stops for SBC + with_TiTe)
+            ! RHS row of var_rho (2T: cs_local from Ti + Te)
             ! NOTE: particle flux SBC is a pure loss term. Without a replenishment source
             ! (e.g. artificial particle source), rho drains monotonically, and may cause numerical instability over long times.
             ij5 = index_ij + (var_rho-1)*n_tor_local
@@ -410,12 +433,26 @@ do ms=1,n_gauss
             ! RHS row of var_T
             ! NOTE: heat flux SBC is a pure loss term (same caveat as particle flux above).
             ij6 = index_ij + (var_T-1)*n_tor_local
-            
+
             ! Negative sign: outward heat flux reduces temperature
             rhs_ij_6 = - v * (gamma_sheath - 1.d0) * rho_local * T_local * cs_local * abs_ndotB &
                        * BigR * dl * tstep
-            
+
             RHS(ij6) = RHS(ij6) + rhs_ij_6 * wgauss(ms)
+          endif
+
+          ! 2T: one row per species, (gamma_sheath_s - 1) * rho * T_s * cs with cs from Ti + Te
+          if (sbc_Ti) then
+            ij_Ti = index_ij + (var_Ti-1)*n_tor_local
+            rhs_ij_6 = - v * (gamma_sheath_i - 1.d0) * rho_local * Ti_local * cs_local * abs_ndotB &
+                       * BigR * dl * tstep
+            RHS(ij_Ti) = RHS(ij_Ti) + rhs_ij_6 * wgauss(ms)
+          endif
+          if (sbc_Te) then
+            ij_Te = index_ij + (var_Te-1)*n_tor_local
+            rhs_ij_6 = - v * (gamma_sheath_e - 1.d0) * rho_local * Te_local * cs_local * abs_ndotB &
+                       * BigR * dl * tstep
+            RHS(ij_Te) = RHS(ij_Te) + rhs_ij_6 * wgauss(ms)
           endif
           
           do k=1,n_vertex_max
@@ -488,10 +525,19 @@ do ms=1,n_gauss
                   ! drho_local, dT_local: the rhs uses corr_neg_dens(rho), corr_neg_temp(T)
                   amat_55 = v * drho_local * Psi * cs_local * g_rho * BigR * dl * theta * tstep
                   ELM(ij5,kl5) = ELM(ij5,kl5) + amat_55 * wgauss(ms)
-                  ! d(flux)/d(T) through c_s = sqrt(GAMMA*T): d(c_s) = c_s/(2T) dT
-                  kl6 = index_kl + (var_T-1)*n_tor_local
-                  ELM(ij5,kl6) = ELM(ij5,kl6) + v * rho_local * dT_local * Psi * cs_local/(2.d0*T_local) * g_rho &
-                                              * BigR * dl * theta * tstep * wgauss(ms)
+                  ! d(flux)/d(T) through c_s = sqrt(GAMMA*T): d(c_s) = c_s/(2T) dT (2T: T = Ti + Te, same entry in both columns)
+                  if (var_T .gt. 0) then
+                    kl6 = index_kl + (var_T-1)*n_tor_local
+                    ELM(ij5,kl6) = ELM(ij5,kl6) + v * rho_local * dT_local * Psi * cs_local/(2.d0*T_local) * g_rho &
+                                                * BigR * dl * theta * tstep * wgauss(ms)
+                  else
+                    kl_Ti = index_kl + (var_Ti-1)*n_tor_local
+                    kl_Te = index_kl + (var_Te-1)*n_tor_local
+                    ELM(ij5,kl_Ti) = ELM(ij5,kl_Ti) + v * rho_local * dT_local * Psi * cs_local/(2.d0*T_local) * g_rho &
+                                                    * BigR * dl * theta * tstep * wgauss(ms)
+                    ELM(ij5,kl_Te) = ELM(ij5,kl_Te) + v * rho_local * dT_local * Psi * cs_local/(2.d0*T_local) * g_rho &
+                                                    * BigR * dl * theta * tstep * wgauss(ms)
+                  endif
                 endif
                 
                 ! Heat flux SBC: LHS term (linearization w.r.t. T)
@@ -509,6 +555,35 @@ do ms=1,n_gauss
                   kl5 = index_kl + (var_rho-1)*n_tor_local
                   ELM(ij6,kl5) = ELM(ij6,kl5) + v * (gamma_sheath - 1.d0) * drho_local * Psi * T_local * cs_local * abs_ndotB &
                                               * BigR * dl * theta * tstep * wgauss(ms)
+                endif
+
+                ! 2T, row T_s (s = i, e): d(T_s)/d(T_s) in the own column, d(c_s)/d(Ti) = d(c_s)/d(Te) = c_s/(2(Ti+Te))
+                ! in both temperature columns, d(rho) in the rho column
+                if (sbc_Ti) then
+                  kl_Ti = index_kl + (var_Ti-1)*n_tor_local
+                  kl_Te = index_kl + (var_Te-1)*n_tor_local
+                  kl5   = index_kl + (var_rho-1)*n_tor_local
+                  ELM(ij_Ti,kl_Ti) = ELM(ij_Ti,kl_Ti) + v * (gamma_sheath_i - 1.d0) * rho_local * dTi_local * Psi * cs_local * abs_ndotB &
+                                                      * BigR * dl * theta * tstep * wgauss(ms)
+                  ELM(ij_Ti,kl_Ti) = ELM(ij_Ti,kl_Ti) + v * (gamma_sheath_i - 1.d0) * rho_local * Ti_local * dT_local * Psi &
+                                                      * cs_local/(2.d0*T_local) * abs_ndotB * BigR * dl * theta * tstep * wgauss(ms)
+                  ELM(ij_Ti,kl_Te) = ELM(ij_Ti,kl_Te) + v * (gamma_sheath_i - 1.d0) * rho_local * Ti_local * dT_local * Psi &
+                                                      * cs_local/(2.d0*T_local) * abs_ndotB * BigR * dl * theta * tstep * wgauss(ms)
+                  ELM(ij_Ti,kl5)   = ELM(ij_Ti,kl5)   + v * (gamma_sheath_i - 1.d0) * drho_local * Psi * Ti_local * cs_local * abs_ndotB &
+                                                      * BigR * dl * theta * tstep * wgauss(ms)
+                endif
+                if (sbc_Te) then
+                  kl_Ti = index_kl + (var_Ti-1)*n_tor_local
+                  kl_Te = index_kl + (var_Te-1)*n_tor_local
+                  kl5   = index_kl + (var_rho-1)*n_tor_local
+                  ELM(ij_Te,kl_Te) = ELM(ij_Te,kl_Te) + v * (gamma_sheath_e - 1.d0) * rho_local * dTe_local * Psi * cs_local * abs_ndotB &
+                                                      * BigR * dl * theta * tstep * wgauss(ms)
+                  ELM(ij_Te,kl_Ti) = ELM(ij_Te,kl_Ti) + v * (gamma_sheath_e - 1.d0) * rho_local * Te_local * dT_local * Psi &
+                                                      * cs_local/(2.d0*T_local) * abs_ndotB * BigR * dl * theta * tstep * wgauss(ms)
+                  ELM(ij_Te,kl_Te) = ELM(ij_Te,kl_Te) + v * (gamma_sheath_e - 1.d0) * rho_local * Te_local * dT_local * Psi &
+                                                      * cs_local/(2.d0*T_local) * abs_ndotB * BigR * dl * theta * tstep * wgauss(ms)
+                  ELM(ij_Te,kl5)   = ELM(ij_Te,kl5)   + v * (gamma_sheath_e - 1.d0) * drho_local * Psi * Te_local * cs_local * abs_ndotB &
+                                                      * BigR * dl * theta * tstep * wgauss(ms)
                 endif
                 
                 ! v_par BC handled in mod_boundary_conditions.f90 (node-based penalty)

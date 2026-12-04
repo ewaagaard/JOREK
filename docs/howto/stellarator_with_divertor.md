@@ -68,17 +68,21 @@ $$
 
 with $\theta_{min}$ = `min_sheath_angle` (degrees) and $\gamma_{sh}$ = `gamma_sheath`. Here $\rho$ and $T$ are the values after `corr_neg_dens` and `corr_neg_temp`, and $c_s=\sqrt{\gamma T}$ without the `T_min` floor. Without a solved $v_\parallel$, $a = 1-r_\rho$, with $r_\rho$ = `density_reflection`. With a solved $v_\parallel$ and `mach1`, $a = -r_\rho$: the volume term then already carries the Bohm flux $\rho c_s\lvert\mathbf{b}\cdot\mathbf{n}\rvert$, and only the minimum-angle flux and the reflected fraction are added in the boundary integral.
 
+**Two temperatures** (`with_TiTe`). The switches are `bcs(2)%dirichlet%Ti/Te` and `bcs(2)%natural%Ti/Te`, as in model 600 (`%T` is not used). The sound speed is $c_s=\sqrt{\gamma\,\widehat{T_i+T_e}}$, i.e. `corr_neg_temp` (and, in the $v_\parallel$ target, `T_min`) acts on the sum, so $T_i=T_e=T/2$ gives the single-temperature $c_s$ (model 600 corrects $T_i$ and $T_e$ separately). The particle flux and the $v_\parallel$ target use this $c_s$. Each temperature has its own heat flux row,
+$Q_s = (\gamma_{sh,s}-1)\,\rho\, \hat T_s\, c_s \left(\lvert\mathbf{b}\cdot\mathbf{n}\rvert + \sin\theta_{min}\right)$, $s = i, e$, with $\gamma_{sh,i}$ = `gamma_sheath_i` and $\gamma_{sh,e}$ = `gamma_sheath_e` (JOREK definition as in model 600; the shared defaults are $-0.111$ and $3.0$). For $T_i=T_e$ and `gamma_sheath_i = gamma_sheath_e = gamma_sheath` the two rows add up to the single-temperature row as long as $T_i$ and $T_e$ are above the `corr_neg_temp` threshold ($\hat T_s$ is corrected per temperature).
+
+**Sheath factors.** `gamma_sheath`, `gamma_sheath_i` and `gamma_sheath_e` are JOREK values: they set only the conductive part of the heat flux, because the convective part leaves through the solved $v_\parallel$. The physical sheath transmission factors of Stangeby can be given instead as `gamma_stangeby` (single temperature) or `gamma_i_stangeby` and `gamma_e_stangeby`; they are converted as in model 600, see [Sheath Heat-Flux BC](physics_options/boundary_conditions/sheath_heatflux_bc.md). For example `gamma_stangeby = 8` gives `gamma_sheath = 1.44`, and the two-temperature defaults $-0.111$ and $3.0$ correspond to $\gamma_i = 2.5$ and $\gamma_e = 5.5$ (a `gamma_sheath_i` below 1 is therefore intended). The shared default `gamma_sheath = 4.5` corresponds to `gamma_stangeby` $\approx 17$, so set the single-temperature factor explicitly. The conversion assumes a solved $v_\parallel$ with `mach1` and $T_i = T_e$.
+
 With natural `rho`, set `rho_min_neg` well below the wall density (e.g. `1.d-3`). If it is not set, `corr_neg_dens` uses `rho_1` as threshold and keeps the density in the flux above `0.5*rho_1`; the particle flux then does not vanish for $\rho \to 0$ and the wall density can become negative. See [corr_neg](corr_neg.md).
 
 **Potential.** $\Phi$ is a Dirichlet variable on the wall: its wall values and tangential derivatives keep the values of the restart file. The $\mathbf{E}\times\mathbf{B}$ velocity through the wall, $\mathbf{v}_E\cdot\mathbf{n} \propto \mathbf{n}\cdot(\nabla\Phi\times\mathbf{B})$, contains only derivatives of $\Phi$ along the wall. It therefore vanishes for a constant wall potential, and the $v_\parallel$ target has no $\mathbf{E}\times\mathbf{B}$ term (the tokamak Mach-one condition has one). A sheath (floating) potential on the wall is not part of this boundary condition.
 
 **Start-up checks.** `check_sbc_settings` examines the boundary types present in the grid and aborts the run if
 
-- `with_TiTe` is set together with `mach1` (with `with_vpar`) or natural `rho`/`T`;
 - `mach1` (with `with_vpar`) is set while `bc_natural_open = .f.`;
 - `mach1` (with `with_vpar`) is set while `vpar_smoothing = .f.` or `vpar_smoothing_coef(1) <= 0`.
 
-It only prints a warning if natural `rho`/`T` is set with `bc_natural_open = .f.` (no sheath flux is applied), if natural and Dirichlet are both set for `rho` or `T` (Dirichlet wins), or if natural `rho` is used while `rho_min_neg` is not set.
+It only prints a warning if natural `rho`/`T` (2T: `Ti`/`Te`) is set with `bc_natural_open = .f.` (no sheath flux is applied), if natural and Dirichlet are both set for `rho` or `T` (2T: `Ti` or `Te`; Dirichlet wins), if natural `T` is set in a `with_TiTe` build without natural `Ti`/`Te`, or if natural `rho` is used while `rho_min_neg` is not set.
 
 Example (from the `w7a_sbc_localT_dT_183` regression test):
 

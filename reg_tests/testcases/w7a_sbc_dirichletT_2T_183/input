@@ -1,0 +1,70 @@
+&in1
+
+ restart = .t.
+ regrid  = .f.
+ refinement=.false.
+ tstep   = 1.
+ nstep   = 100
+
+ nout = 10
+
+! rst_hdf5 = 1    ! = 0 ; restart from binary files
+!                 ! = 1 ; restart from HDF5 files
+
+ freeboundary = .f.
+ keep_current_prof = .t.
+ init_current_prof = .t.
+ time_evol_scheme = "implicit Euler"
+ fix_axis_nodes = .t.
+ bc_natural_open = .t.
+ bcs(2)%mach1    = .t.             ! v_par = c_s(Ti+Te) f(b.n)/|B| on the stellarator wall (type 2); rho, Ti, Te stay Dirichlet
+ T_min           = 1.d-4           ! c_s floor (acts on Ti+Te)
+ ! vpar_smoothing = .t., vpar_smoothing_coef(1) = sin(5 deg): model-183 defaults
+
+ eta_T_dependent = .f.
+ visco_T_dependent = .f.
+ zkpar_T_dependent = .f.
+
+ F0    = 4.72593206453746
+
+ n_flux   = 20
+ n_tht    = 24
+
+ eta   = 1.d-7
+ visco = 1.d-8
+
+ eta_num = 1.d-14
+ visco_num = 2.5d-15
+
+ D_par  = 0.d0
+ D_perp = 1.d-7
+
+ ZK_i_par  = 1.d-5                 ! each species row carries the 1T conductivity, so Ti+Te follows the 1T T
+ ZK_e_par  = 1.d-5
+ ZK_i_perp = 1.d-7
+ ZK_e_perp = 1.d-7
+
+ domm_file = "dc_W7A_unst_10kPa"
+
+ heatsource     = 0.d0
+ heatsource_i   = 0.5d-7           ! heatsource_i + heatsource_e = heatsource of the 1T twin
+ heatsource_e   = 0.5d-7
+ particlesource = 1.d-7
+
+ Ti_0 = 6.283184999999853E-003     ! T_0/2 of the 1T twin (model 180 with TiTe_ratio = 0.5)
+ Te_0 = 6.283184999999853E-003
+
+ rho_0 = 1.
+ rho_1 = 1.
+ rho_coef(1)  =  0.0
+ rho_coef(2)  =  0.0
+ rho_coef(3)  =  0.0
+ rho_coef(4)  =  1.d0
+ rho_coef(5)  =  5.d0
+
+ iter_precon = 22
+! gmres_m = 20
+! gmres_4 = 1.d0
+ gmres_max_iter = 400
+ gmres_tol = 1.d-9
+/

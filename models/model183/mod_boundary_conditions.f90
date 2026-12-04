@@ -109,11 +109,14 @@ contains
 
                      if (bc_natural_open .and. k .eq. var_zj) cycle
 
-                     ! rho, T, v_par follow bcs(bt) as in model 600 (priority: mach1 > dirichlet > natural > none);
+                     ! rho, T (2T: Ti, Te), v_par follow bcs(bt) as in model 600 (priority: mach1 > dirichlet > natural > none);
                      ! natural rho/T fluxes are added in mod_boundary_matrix_open.f90. Psi, Phi, w: always Dirichlet;
                      ! zj: natural row of mod_boundary_matrix_open.f90 if bc_natural_open, else Dirichlet.
+                     ! The index of an absent variable is 0 and never equals k.
                      if (k .eq. var_rho  .and. .not. bcs(bt)%dirichlet%rho) cycle
                      if (k .eq. var_T    .and. .not. bcs(bt)%dirichlet%T  ) cycle
+                     if (k .eq. var_Ti   .and. .not. bcs(bt)%dirichlet%Ti ) cycle
+                     if (k .eq. var_Te   .and. .not. bcs(bt)%dirichlet%Te ) cycle
                      if (k .eq. var_Vpar .and. .not. (bcs(bt)%mach1 .or. bcs(bt)%dirichlet%vpar)) cycle
 
                       !------------------------------------ boundary nodes (types 1, 2, 3)
@@ -151,6 +154,17 @@ contains
                                  if (var_T .gt. 0 .and. in .eq. 1) then   ! target depends on T(n=0) only;
                                     call boundary_conditions_add_one_entry(                               &
                                           index_node, var_Vpar, 1, index_node, var_T, 1,                  &  ! (vpar_n, T_0) dropped
+                                          -zbig * get_vpar_target_dT_for_column(inode, 1),                &
+                                          index_min, index_max, a_mat)
+                                 endif
+                                 ! 2T: c_s from Ti + Te, d(target)/d(Ti_0) = d(target)/d(Te_0) -> one entry per column
+                                 if (var_Ti .gt. 0 .and. var_Te .gt. 0 .and. in .eq. 1) then
+                                    call boundary_conditions_add_one_entry(                               &
+                                          index_node, var_Vpar, 1, index_node, var_Ti, 1,                 &  ! (vpar_n, Ti_0) dropped
+                                          -zbig * get_vpar_target_dT_for_column(inode, 1),                &
+                                          index_min, index_max, a_mat)
+                                    call boundary_conditions_add_one_entry(                               &
+                                          index_node, var_Vpar, 1, index_node, var_Te, 1,                 &  ! (vpar_n, Te_0) dropped
                                           -zbig * get_vpar_target_dT_for_column(inode, 1),                &
                                           index_min, index_max, a_mat)
                                  endif
