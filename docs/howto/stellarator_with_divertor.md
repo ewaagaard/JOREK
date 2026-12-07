@@ -75,14 +75,27 @@ $Q_s = (\gamma_{sh,s}-1)\,\rho\, \hat T_s\, c_s \left(\lvert\mathbf{b}\cdot\math
 
 With natural `rho`, set `rho_min_neg` well below the wall density (e.g. `1.d-3`). If it is not set, `corr_neg_dens` uses `rho_1` as threshold and keeps the density in the flux above `0.5*rho_1`; the particle flux then does not vanish for $\rho \to 0$ and the wall density can become negative. See [corr_neg](corr_neg.md).
 
-**Potential.** $\Phi$ is a Dirichlet variable on the wall: its wall values and tangential derivatives keep the values of the restart file. The $\mathbf{E}\times\mathbf{B}$ velocity through the wall, $\mathbf{v}_E\cdot\mathbf{n} \propto \mathbf{n}\cdot(\nabla\Phi\times\mathbf{B})$, contains only derivatives of $\Phi$ along the wall. It therefore vanishes for a constant wall potential, and the $v_\parallel$ target has no $\mathbf{E}\times\mathbf{B}$ term (the tokamak Mach-one condition has one). A sheath (floating) potential on the wall is not part of this boundary condition.
+**Potential.** By default $\Phi$ is a Dirichlet variable on the wall: its wall values and tangential derivatives keep the values of the restart file. The $\mathbf{E}\times\mathbf{B}$ velocity through the wall, $\mathbf{v}_E\cdot\mathbf{n} \propto \mathbf{n}\cdot(\nabla\Phi\times\mathbf{B})$, contains only derivatives of $\Phi$ along the wall. It therefore vanishes for a constant wall potential, and the $v_\parallel$ target has no $\mathbf{E}\times\mathbf{B}$ term (the tokamak Mach-one condition has one).
+
+**Floating potential** (`U_sheath = .t.`). On wall nodes of every boundary type with `mach1` or natural `rho`/`T` (2T: `Ti`/`Te`), the potential is set to $\Phi = c_\Phi\, T$, for all toroidal harmonics and DOFs, with
+
+$$
+\Lambda = \frac12 \ln\!\left(\frac{m_i}{4\pi m_e}\right), \qquad
+c_\Phi = -\frac{\Lambda\, m_i}{2e\sqrt{\mu_0\, m_i\, n_0}},
+$$
+
+where $m_i$ = `central_mass`, $n_0$ = `central_density` (in $10^{20}\,\mathrm{m^{-3}}$, converted to SI), and $T_i=T_e=T/2$ is assumed. $\Phi$ in model 183 has the opposite sign of the electrostatic potential, hence $c_\Phi<0$. With `with_TiTe` the sheath drop follows the electron temperature, $\Phi = 2c_\Phi\,T_e$ ($\Lambda$ is the $T_i=T_e$ value). $\Lambda$ and the factor $\Phi/T$ (2T: $\Phi/T_e$) are printed at start-up. Limitations:
+
+- There is no floor on $T$; a negative wall temperature gives the wrong sign of $\Phi$.
+- Ohm's law in model 183 has no parallel electron pressure gradient. Different wall temperatures at the two ends of a field line therefore drive a resistive parallel current.
+- The $\mathbf{E}\times\mathbf{B}$ velocity is not included in the $v_\parallel$ target.
 
 **Start-up checks.** `check_sbc_settings` examines the boundary types present in the grid and aborts the run if
 
 - `mach1` (with `with_vpar`) is set while `bc_natural_open = .f.`;
 - `mach1` (with `with_vpar`) is set while `vpar_smoothing = .f.` or `vpar_smoothing_coef(1) <= 0`.
 
-It only prints a warning if natural `rho`/`T` (2T: `Ti`/`Te`) is set with `bc_natural_open = .f.` (no sheath flux is applied), if natural and Dirichlet are both set for `rho` or `T` (2T: `Ti` or `Te`; Dirichlet wins), if natural `T` is set in a `with_TiTe` build without natural `Ti`/`Te`, or if natural `rho` is used while `rho_min_neg` is not set.
+It only prints a warning if natural `rho`/`T` (2T: `Ti`/`Te`) is set with `bc_natural_open = .f.` (no sheath flux is applied), if natural and Dirichlet are both set for `rho` or `T` (2T: `Ti` or `Te`; Dirichlet wins), if natural `T` is set in a `with_TiTe` build without natural `Ti`/`Te`, if `U_sheath` has no effect because no present boundary type has `mach1` or natural `rho`/`T` (2T: `Ti`/`Te`), or if natural `rho` is used while `rho_min_neg` is not set.
 
 Example (from the `w7a_sbc_localT_dT_183` regression test):
 
@@ -95,6 +108,7 @@ Example (from the `w7a_sbc_localT_dT_183` regression test):
  bcs(2)%natural%rho   = .t.
  rho_min_neg        = 1.d-3  ! threshold of corr_neg_dens, well below the wall density
  T_min              = 1.d-4  ! c_s floor
+ U_sheath           = .t.    ! Phi = c_Phi * T on the wall
 ```
 
 

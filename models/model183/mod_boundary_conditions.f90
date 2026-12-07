@@ -31,9 +31,10 @@ contains
 
     use mod_assembly, only : boundary_conditions_add_one_entry, boundary_conditions_add_RHS
 
-    use phys_module, only: F0, bc_natural_open, bcs,                    &
+    use phys_module, only: F0, bc_natural_open, bcs, U_sheath,          &
                            loop_voltage, tstep, central_density, central_mass
-    use mod_boundary_ndotB, only: get_vpar_target_for_column, get_vpar_target_dT_for_column
+    use mod_boundary_ndotB, only: get_vpar_target_for_column, get_vpar_target_dT_for_column, &
+                                  get_phi_sheath_coef
     use mod_model_settings, only: var_Psi, var_Phi, var_zj, var_w, var_rho, var_T, &
                                   var_Vpar, var_Ti, var_Te, n_var
     use vacuum, only: is_freebound
@@ -77,7 +78,19 @@ contains
     real*8                :: ndotB_norm, T_local
     real*8                :: cs, alpha_rad, alpha0_rad, factor_sbc
 
+    ! Floating-potential sheath (U_sheath): Phi = c_sh*T_sh on sheath wall nodes
+    logical               :: phi_sheath
+    real*8                :: Lambda_sh, c_phi, c_sh
+    integer               :: var_Tsh    ! 1T: var_T (c_sh = c_phi); 2T: var_Te (c_sh = 2*c_phi)
+
     zbig = 1.d12
+    call get_phi_sheath_coef(Lambda_sh, c_phi)
+    ! Lambda is the Ti = Te constant of get_phi_sheath_coef; in 2T the drop is set by Te alone
+    if (var_Te .gt. 0) then
+      var_Tsh = var_Te;  c_sh = 2.d0*c_phi
+    else
+      var_Tsh = var_T;   c_sh = c_phi
+    endif
        do i=1, n_local_elms
 
           ielm = local_elms(i)
@@ -89,6 +102,8 @@ contains
              if (node_list%node(inode)%boundary .ne. 0) then
 
                 bt = node_list%node(inode)%boundary   ! boundary type: selects bcs(bt) from the namelist
+                phi_sheath = U_sheath .and. (bcs(bt)%mach1 .or. bcs(bt)%natural%rho .or. &
+                             merge(bcs(bt)%natural%Ti .or. bcs(bt)%natural%Te, bcs(bt)%natural%T, var_Te .gt. 0))
 
                 do in=a_mat%i_tor_min, a_mat%i_tor_max
 
@@ -110,7 +125,8 @@ contains
                      if (bc_natural_open .and. k .eq. var_zj) cycle
 
                      ! rho, T (2T: Ti, Te), v_par follow bcs(bt) as in model 600 (priority: mach1 > dirichlet > natural > none);
-                     ! natural rho/T fluxes are added in mod_boundary_matrix_open.f90. Psi, Phi, w: always Dirichlet;
+                     ! natural rho/T fluxes are added in mod_boundary_matrix_open.f90. Psi, Phi, w: always Dirichlet
+                     ! (Phi = c_sh*T_sh instead of a fixed value if U_sheath, see phi_sheath_row);
                      ! zj: natural row of mod_boundary_matrix_open.f90 if bc_natural_open, else Dirichlet.
                      ! The index of an absent variable is 0 and never equals k.
                      if (k .eq. var_rho  .and. .not. bcs(bt)%dirichlet%rho) cycle
@@ -134,7 +150,8 @@ contains
                             call boundary_conditions_add_one_entry(                 &
                                    index_node, k, in, index_node, k, in,            &
                                    zbig, index_min, index_max, a_mat)
-                            
+                            if (k .eq. var_Phi .and. phi_sheath) call phi_sheath_row(1)
+
                             ! v_par Dirichlet BC: add RHS term for non-zero target
                             ! For n=0 mode, use toroidally-averaged ndotB
                             ! For n>0 modes, use Fourier coefficients of ndotB
@@ -177,8 +194,9 @@ contains
                               call boundary_conditions_add_one_entry(                 &
                                     index_node, k, in, index_node, k, in,            &
                                     zbig, index_min, index_max, a_mat)
+                              if (k .eq. var_Phi .and. phi_sheath) call phi_sheath_row(2)
                             endif
-                            
+
                           endif
                       endif
 
@@ -194,6 +212,7 @@ contains
                             call boundary_conditions_add_one_entry(                 &
                                    index_node, k, in, index_node, k, in,            &
                                    zbig, index_min, index_max, a_mat)
+                            if (k .eq. var_Phi .and. phi_sheath) call phi_sheath_row(3)
 
                          endif
                       endif
@@ -204,5 +223,27 @@ contains
        enddo
 
     return
+
+  contains
+
+    ! Floating potential: impose Phi = c_sh*T_sh on Phi DOF jdof of node inode, harmonic in (diagonal already set).
+    ! Phi_code = -t0*phi_SI in model 183 (v_ExB = +grad(Phi) x grad(chi)/B^2), so a plasma positive w.r.t. the
+    ! wall has Phi_code < 0 and c_phi < 0. 1T: T_sh = T, c_sh = c_phi (drop Lambda*T_e, T_e = T/2, in c_phi).
+    ! 2T: T_sh = Te, c_sh = 2*c_phi (drop Lambda*Te, Lambda for Ti = Te). No Ti column.
+    ! The relation is linear, so it holds per toroidal harmonic and per DOF (value and derivatives).
+    ! No floor on T: a negative wall T gives a wrong-sign Phi.
+    ! Row: zbig*(dPhi - c_sh*dT_sh) = zbig*(c_sh*T_sh - Phi)
+    subroutine phi_sheath_row(jdof)
+      integer, intent(in) :: jdof
+      index_node = node_list%node(inode)%index(jdof)
+      call boundary_conditions_add_one_entry(                                   &
+             index_node, var_Phi, in, index_node, var_Tsh, in,                  &
+             -zbig*c_sh, index_min, index_max, a_mat)
+      call boundary_conditions_add_RHS(                                         &
+             index_node, var_Phi, in, index_min, index_max, rhs_loc,            &
+             zbig*(c_sh*node_list%node(inode)%values(in,jdof,var_Tsh)           &
+                   - node_list%node(inode)%values(in,jdof,var_Phi)),            &
+             a_mat%i_tor_min, a_mat%i_tor_max)
+    end subroutine phi_sheath_row
   end subroutine boundary_conditions
 end module mod_boundary_conditions

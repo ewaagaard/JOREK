@@ -77,7 +77,7 @@ namelist /in1/  tstep, nstep, tstep_n, nstep_n,                     &
                 freeboundary_equil, freeboundary,  freeb_change_indices, &
                 resistive_wall,                                     &
                 wall_resistivity, wall_resistivity_fact,            &
-                bc_natural_open, bcs, min_sheath_angle,             &
+                bc_natural_open, bcs, min_sheath_angle, U_sheath,   &
                 vpar_smoothing, vpar_smoothing_coef,                &
                 use_mumps_eq, use_pastix_eq, use_strumpack_eq,      &
                 use_mumps_prj, use_pastix_prj, use_strumpack_prj,   &

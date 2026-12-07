@@ -20,7 +20,8 @@ module mod_boundary_ndotB
   public :: get_vpar_target_for_column
   public :: get_vpar_target_dT_for_column
   public :: check_sbc_settings
-  
+  public :: get_phi_sheath_coef
+
   ! Per-node-plane storage (physical space, toroidal variation)
   real*8, allocatable, save :: ndotB_per_node_plane(:,:)        ! (n_nodes, n_plane)
   real*8, allocatable, save :: ndotB_count_per_node_plane(:,:)  ! (n_nodes, n_plane)
@@ -279,6 +280,20 @@ subroutine finalize_boundary_ndotB()
 end subroutine finalize_boundary_ndotB
 
 
+subroutine get_phi_sheath_coef(Lambda, c_phi)
+  ! Floating-potential sheath: Phi_wall = c_phi * T_wall (JOREK units, T = total temperature, T_e = T/2).
+  ! Lambda = sheath drop in units of T_e (T_i = T_e, no secondary emission).
+  use constants,   only: PI, EL_CHG, MASS_ELECTRON, ATOMIC_MASS_UNIT, MU_ZERO
+  use phys_module, only: central_mass, central_density
+  implicit none
+  real*8, intent(out) :: Lambda, c_phi
+
+  Lambda = 0.5d0*log(central_mass*ATOMIC_MASS_UNIT/(4.d0*PI*MASS_ELECTRON))
+  c_phi  = - Lambda * central_mass*ATOMIC_MASS_UNIT &
+           / (2.d0*EL_CHG*sqrt(MU_ZERO*central_mass*ATOMIC_MASS_UNIT*central_density*1.d20))
+end subroutine get_phi_sheath_coef
+
+
 subroutine check_sbc_settings(my_id, node_list)
   !---------------------------------------------------------------------------
   ! One-time check (rank 0) of the sheath BC settings for the boundary types
@@ -287,15 +302,17 @@ subroutine check_sbc_settings(my_id, node_list)
   !---------------------------------------------------------------------------
   use mpi
   use data_structure,     only: type_node_list
-  use phys_module,        only: bcs, max_bnd_types, bc_natural_open, vpar_smoothing, vpar_smoothing_coef, rho_min_neg, rho_1
+  use phys_module,        only: bcs, max_bnd_types, bc_natural_open, vpar_smoothing, vpar_smoothing_coef, rho_min_neg, rho_1, &
+                                U_sheath
   use mod_model_settings, only: with_vpar, with_TiTe
   implicit none
   integer,               intent(in) :: my_id
   type(type_node_list),  intent(in) :: node_list
   logical, save :: done = .false.
-  logical :: has_type(max_bnd_types), fatal
+  logical :: has_type(max_bnd_types), fatal, u_active
   logical :: nat_T, both_T    ! natural / natural+Dirichlet for the temperature variable(s) of this build
   integer :: i, t, ierr
+  real*8  :: Lambda, c_phi
 
   if (done .or. my_id /= 0) return
   done = .true.
@@ -307,6 +324,7 @@ subroutine check_sbc_settings(my_id, node_list)
   enddo
 
   fatal = .false.
+  u_active = .false.
   do t = 1, max_bnd_types
     if (.not. has_type(t)) cycle
     ! temperature switches as in model 600: 1T -> %T; 2T -> %Ti, %Te (%T is not used with with_TiTe)
@@ -321,6 +339,7 @@ subroutine check_sbc_settings(my_id, node_list)
       nat_T  = bcs(t)%natural%T
       both_T = bcs(t)%natural%T .and. bcs(t)%dirichlet%T
     endif
+    if (U_sheath .and. (bcs(t)%mach1 .or. bcs(t)%natural%rho .or. nat_T)) u_active = .true.
     if (bcs(t)%mach1 .and. with_vpar) then
       if (.not. bc_natural_open) then
         write(*,'(A,I3,A)') "FATAL: bcs(", t, ")%mach1 needs bc_natural_open=.t. in model 183: n.B is computed in the"
@@ -346,6 +365,18 @@ subroutine check_sbc_settings(my_id, node_list)
       write(*,'(A)')             "  become negative. Set rho_min_neg well below the wall density."
     endif
   enddo
+  if (U_sheath .and. .not. u_active) then
+    write(*,'(A)') "WARNING: U_sheath=.t. has no effect: no present boundary type has mach1 or natural rho/T."
+  endif
+  if (u_active) then
+    call get_phi_sheath_coef(Lambda, c_phi)
+    if (with_TiTe) then
+      write(*,'(A,2ES12.4)') ' Floating potential BC (U_sheath): Lambda, Phi/T_e (Phi follows Te, JOREK units) = ', &
+                             Lambda, 2.d0*c_phi
+    else
+      write(*,'(A,2ES12.4)') ' Floating potential BC (U_sheath): Lambda, Phi/T (JOREK units) = ', Lambda, c_phi
+    endif
+  endif
   if (fatal) call MPI_Abort(MPI_COMM_WORLD, 1, ierr)
 end subroutine check_sbc_settings
 
