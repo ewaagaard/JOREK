@@ -23,6 +23,7 @@
  bcs(2)%dirichlet%rho = .f.        ! wall rho evolves under the sheath particle flux
  bcs(2)%natural%rho   = .t.
  rho_min_neg     = 1.d-3           ! threshold of corr_neg_dens, well below the wall density (needed with natural rho)
+ U_sheath        = .t.             ! floating potential: wall Phi = c_Phi*T (follows the evolving wall T)
  T_min           = 1.d-4           ! c_s floor
  ! vpar_smoothing = .t., vpar_smoothing_coef(1) = sin(5 deg): model-183 defaults
 

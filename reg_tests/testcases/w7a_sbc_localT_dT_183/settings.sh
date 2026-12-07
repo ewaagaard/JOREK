@@ -1,7 +1,7 @@
 # --- General settings
 jorekmodel="183"
 jorek_equilibrium_model="180"
-description="Stellarator sheath BC: Mach-1 v_par + sheath heat and particle flux on the wall (bcs(2)%mach1, natural%T, natural%rho), model$jorekmodel, n_tor=3."
+description="Stellarator sheath BC: Mach-1 v_par + sheath heat and particle flux + floating potential on the wall (bcs(2)%mach1, natural%T, natural%rho, U_sheath), model$jorekmodel, n_tor=3."
 mpitasks=2
 binaries="jorek_model${jorekmodel}_1"
 binaries_initial="jorek_model${jorek_equilibrium_model}_1"

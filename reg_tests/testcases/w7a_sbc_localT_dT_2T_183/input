@@ -25,6 +25,7 @@
  bcs(2)%dirichlet%rho = .f.        ! wall rho evolves under the sheath particle flux
  bcs(2)%natural%rho   = .t.
  rho_min_neg     = 1.d-3           ! threshold of corr_neg_dens, well below the wall density (needed with natural rho)
+ U_sheath        = .t.             ! floating potential: wall Phi = 2*c_Phi*Te (follows the evolving wall Te)
  T_min           = 1.d-4           ! c_s floor (acts on Ti+Te)
  gamma_sheath_i  = 3.5d0           ! gamma_i != gamma_e on purpose, so a species mix-up changes the result
  gamma_sheath_e  = 5.5d0           ! (the shared 2T defaults are -0.111 and 3.0)
