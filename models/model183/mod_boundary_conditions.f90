@@ -31,8 +31,7 @@ contains
 
     use mod_assembly, only : boundary_conditions_add_one_entry, boundary_conditions_add_RHS
 
-    use phys_module, only: F0, bc_natural_open, vpar_sbc_enable,&
-                           particle_flux_sbc_enable, heat_flux_sbc_enable, &
+    use phys_module, only: F0, bc_natural_open, bcs,                    &
                            loop_voltage, tstep, central_density, central_mass, &
                            use_core_freeze, core_freeze_s0, core_freeze_sig
     use mod_boundary_ndotB, only: get_vpar_target_for_column, get_vpar_target_dT_for_column
@@ -71,7 +70,7 @@ contains
 
     ! Internal parameters
     real*8                :: zbig
-    integer               :: i, in, iv, inode, k
+    integer               :: i, in, iv, inode, k, bt
     integer               :: ielm
     integer               :: index_node
     
@@ -82,8 +81,8 @@ contains
     logical, save :: flags_printed = .false.
     
     if (.not. flags_printed) then
-      write(*,'(A,I4,4L3,2ES11.3)') ' rank, vpar/particle/heat SBC, core_freeze, s0, sig:', my_id, &
-        vpar_sbc_enable, particle_flux_sbc_enable, heat_flux_sbc_enable, use_core_freeze, core_freeze_s0, core_freeze_sig
+      write(*,'(A,I4,L3,2ES11.3)') ' rank, core_freeze, s0, sig:', my_id, &
+        use_core_freeze, core_freeze_s0, core_freeze_sig
     flags_printed = .true.
     endif
     if (any(diag_bnd /= 0.d0)) write(*,'(A,I4,3ES15.6)') ' rank, bnd diag [area, P_sheath, P_decay] (sums):', my_id, diag_bnd
@@ -99,6 +98,8 @@ contains
              inode = element_list%element(ielm)%vertex(iv)
 
              if (node_list%node(inode)%boundary .ne. 0) then
+
+                bt = node_list%node(inode)%boundary   ! boundary type: selects bcs(bt) from the namelist
 
                 do in=a_mat%i_tor_min, a_mat%i_tor_max
 
@@ -117,11 +118,14 @@ contains
                           endif
                       endif
 
-                     ! Skip Dirichlet BC for density when particle flux SBC is enabled
-                     ! (weak-form natural BC handled in mod_boundary_matrix_open.f90)
-                     if (particle_flux_sbc_enable .and. k .eq. var_rho) cycle
-                     ! Skip Dirichlet BC for temperature when heat flux SBC is enabled
-                     if (heat_flux_sbc_enable .and. k .eq. var_T) cycle
+                     if (bc_natural_open .and. k .eq. var_zj) cycle
+
+                     ! rho, T, v_par follow bcs(bt) as in model 600 (priority: mach1 > dirichlet > natural > none);
+                     ! natural rho/T fluxes are added in mod_boundary_matrix_open.f90. Psi, Phi, w: always Dirichlet;
+                     ! zj: natural row of mod_boundary_matrix_open.f90 if bc_natural_open, else Dirichlet.
+                     if (k .eq. var_rho  .and. .not. bcs(bt)%dirichlet%rho) cycle
+                     if (k .eq. var_T    .and. .not. bcs(bt)%dirichlet%T  ) cycle
+                     if (k .eq. var_Vpar .and. .not. (bcs(bt)%mach1 .or. bcs(bt)%dirichlet%vpar)) cycle
 
                       !------------------------------------ boundary nodes (types 1, 2, 3)
                       ! Type 1: Open field lines (tokamak divertor targets)
@@ -143,8 +147,8 @@ contains
                             ! For n=0 mode, use toroidally-averaged ndotB
                             ! For n>0 modes, use Fourier coefficients of ndotB
                             if (k .eq. var_Vpar) then
-                              ! Compute angle-dependent target if SBC enabled
-                              if (vpar_sbc_enable) then
+                              ! Mach-1 (sheath) target on this boundary type; otherwise plain Dirichlet (increment 0)
+                              if (bcs(bt)%mach1) then
                                 ! calculate delta vpar and apply, just like in model 600
                                 delta_vpar = get_vpar_target_for_column(inode, in) &
                                               - node_list%node(inode)%values(in,1,var_Vpar)
