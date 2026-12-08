@@ -1,11 +1,10 @@
 module construct_matrix_mod
 
-use mod_parameters, only : n_var, n_order, n_degrees_1d
+use mod_parameters, only : n_var, n_eq_var, n_order, n_degrees_1d, var_index
 
 implicit none
 
 logical  :: difference_found, rhs_problem(n_var), elm_problem(n_var,n_var)
-logical, save :: sbc_check_done = .false.
 
 contains
 
@@ -319,7 +318,7 @@ subroutine construct_matrix(mhd_sim, local_elms, n_local_elms, a_mat, rhs_vec, h
   use mod_simulation_data, only: type_MHD_SIM
   use global_distributed_matrix, only: global_matrix_structure_vacuum
 #if JOREK_MODEL == 183
-  use mod_boundary_ndotB, only: init_boundary_ndotB, finalize_boundary_ndotB
+  use mod_boundary_ndotB, only: init_boundary_ndotB, finalize_boundary_ndotB, check_sbc_settings
 #endif
   
   !$ use omp_lib
@@ -399,8 +398,26 @@ subroutine construct_matrix(mhd_sim, local_elms, n_local_elms, a_mat, rhs_vec, h
     endif
   endif
 
+  if (mhd_sim%node_list%n_values < n_eq_var) then
+    if (my_id .eq. 0) then
+      write(*,*) 'ERROR: Insufficient node values for equilibrium interpolation.'
+      write(*,*) ' stored node values = ', mhd_sim%node_list%n_values
+      write(*,*) ' required equilibrium values = ', n_eq_var
+    endif
+    stop
+  endif
+
+  if (any(var_index < 1) .or. any(var_index > mhd_sim%node_list%n_values)) then
+    if (my_id .eq. 0) then
+      write(*,*) 'ERROR: Invalid equation-variable to node-storage mapping.'
+      write(*,*) ' stored node values = ', mhd_sim%node_list%n_values
+      write(*,*) ' equation variable storage indices = ', var_index
+    endif
+    stop
+  endif
+
   ! --- Initialise the buffers needed by OpenMP threads. The values of n_tor,
-  ! --- n_plane, n_var have to remain the same until the end of the program.
+  ! --- n_plane, n_var and n_eq_var have to remain the same until the end of the program.
   call new_thread_buffers()
 
   my_ind_min = a_mat%index_min(my_id+1)
@@ -465,16 +482,8 @@ subroutine construct_matrix(mhd_sim, local_elms, n_local_elms, a_mat, rhs_vec, h
   endif
 
 #if JOREK_MODEL == 183
-  ! One-time consistency check, if vpar_sbc_enable also needs bc_natural_open=.true.
-  if (my_id == 0) then
-    if (vpar_sbc_enable .and. (.not. bc_natural_open) .and. (.not. sbc_check_done)) then
-      write(*,'(A)') "FATAL: vpar_sbc_enable=.true. requires bc_natural_open=.true."
-      write(*,'(A)') "  Without it, n.B is never accumulated (boundary_matrix_open is not called),"
-      write(*,'(A)') "  and the v_par sheath BC silently reduces to driving v_par -> 0."
-      stop
-    endif
-    sbc_check_done = .true.
-  endif
+  ! One-time consistency check of the sheath BC settings (bcs, bc_natural_open, smoothing, 2T) on the types present
+  call check_sbc_settings(my_id, node_list)
 
   ! Initialize n.B storage for stellarator BC (before OMP region)
   ! Pass n_plane and n_tor for toroidal variation support
@@ -904,4 +913,3 @@ end subroutine check_if_distributed
 
 
 end module construct_matrix_mod
-
