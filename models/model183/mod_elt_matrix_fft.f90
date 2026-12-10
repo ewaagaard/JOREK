@@ -432,8 +432,9 @@ do ms=1, n_gauss
         
         ! Resistivity
         if (eta_T_dependent) then                                                        
-          eq(    var_eta,0,0,0,:) = eta*(corr_neg_temp(eq(var_Te,0,0,0,1))/Te_0)**(-1.5d0)               ! eta 
-          eq(var_deta_dT,0,0,0,:) = -1.5d0*eta*corr_neg_temp(eq(var_Te,0,0,0,1))**(-2.5d0)*Te_0**(1.5d0) ! deta/dT 
+          ! 2T: corr_neg_temp is defined for T = Ti + Te, so per species T_s,corr = corr_neg_temp(2*T_s)/2 (as model 600)
+          eq(    var_eta,0,0,0,:) = eta*(corr_neg_temp(2.d0*eq(var_Te,0,0,0,1))/2.d0/Te_0)**(-1.5d0)               ! eta
+          eq(var_deta_dT,0,0,0,:) = -1.5d0*eta*(corr_neg_temp(2.d0*eq(var_Te,0,0,0,1))/2.d0)**(-2.5d0)*Te_0**(1.5d0) ! deta/dT
         else
           eq(    var_eta,0,0,0,:) = eta
           eq(var_deta_dT,0,0,0,:) = 0.d0
@@ -441,8 +442,8 @@ do ms=1, n_gauss
 
         ! Perpendicular viscosity
         if (visco_T_dependent) then  
-          eq(var_visco    ,0,0,0,:) = visco*(corr_neg_temp(eq(var_Te,0,0,0,1))/Te_0)**(-1.5d0)               ! visco
-          eq(var_dvisco_dT,0,0,0,:) = -1.5d0*visco*corr_neg_temp(eq(var_Te,0,0,0,1))**(-2.5d0)*Te_0**(1.5d0) ! dvisco/dT
+          eq(var_visco    ,0,0,0,:) = visco*(corr_neg_temp(2.d0*eq(var_Te,0,0,0,1))/2.d0/Te_0)**(-1.5d0)               ! visco
+          eq(var_dvisco_dT,0,0,0,:) = -1.5d0*visco*(corr_neg_temp(2.d0*eq(var_Te,0,0,0,1))/2.d0)**(-2.5d0)*Te_0**(1.5d0) ! dvisco/dT
         else
           eq(var_visco    ,0,0,0,:) = visco
           eq(var_dvisco_dT,0,0,0,:) = 0.d0
@@ -450,10 +451,10 @@ do ms=1, n_gauss
 
         ! Parallel thermal conductivity
         if (zkpar_T_dependent) then                                                                 
-          eq(    var_k_par_i,0,0,0,:) = ZK_i_par*(corr_neg_temp(eq(var_Ti,0,0,0,1))/Ti_0)**(2.5d0)                       ! k_par for ions
-          eq(var_dk_par_dT_i,0,0,0,:) = 2.5d0*ZK_i_par*corr_neg_temp(eq(var_Ti,0,0,0,1))**(1.5d0)*Ti_0**(-2.5d0)         ! dk_par_i_dT_i
-          eq(    var_k_par_e,0,0,0,:) = ZK_e_par*(corr_neg_temp(eq(var_Te,0,0,0,1))/Te_0)**(2.5d0)                       ! k_par for e
-          eq(var_dk_par_dT_e,0,0,0,:) = 2.5d0*ZK_e_par*corr_neg_temp(eq(var_Te,0,0,0,1))**(1.5d0)*Te_0**(-2.5d0)         ! dk_par_e_dT_e
+          eq(    var_k_par_i,0,0,0,:) = ZK_i_par*(corr_neg_temp(2.d0*eq(var_Ti,0,0,0,1))/2.d0/Ti_0)**(2.5d0)                       ! k_par for ions
+          eq(var_dk_par_dT_i,0,0,0,:) = 2.5d0*ZK_i_par*(corr_neg_temp(2.d0*eq(var_Ti,0,0,0,1))/2.d0)**(1.5d0)*Ti_0**(-2.5d0)         ! dk_par_i_dT_i
+          eq(    var_k_par_e,0,0,0,:) = ZK_e_par*(corr_neg_temp(2.d0*eq(var_Te,0,0,0,1))/2.d0/Te_0)**(2.5d0)                       ! k_par for e
+          eq(var_dk_par_dT_e,0,0,0,:) = 2.5d0*ZK_e_par*(corr_neg_temp(2.d0*eq(var_Te,0,0,0,1))/2.d0)**(1.5d0)*Te_0**(-2.5d0)         ! dk_par_e_dT_e
           if (eq(var_k_par_i,0,0,0,1) .gt. zk_par_max) then
             eq(    var_k_par_i,0,0,0,:) = zk_par_max
             eq(var_dk_par_dT_i,0,0,0,:) = 0.d0
@@ -472,12 +473,13 @@ do ms=1, n_gauss
         ! Thermalization in Temperature evolution
 
         ! see corr_neg page in the jorek wiki, short explanation in models/corr_neg_include.f90 
-        T0_i_corr    = corr_neg_temp(eq(var_Ti,0,0,0,1))  ! corrected ion temperature
-        T0_e_corr    = corr_neg_temp(eq(var_Te,0,0,0,1))  ! corrected electron temperature
+        ! 2T form: corr_neg_temp(2*T_s)/2, derivative dcorr_neg_temp_dT(2*T_s) (as model 600)
+        T0_i_corr    = corr_neg_temp(2.d0*eq(var_Ti,0,0,0,1))/2.d0  ! corrected ion temperature
+        T0_e_corr    = corr_neg_temp(2.d0*eq(var_Te,0,0,0,1))/2.d0  ! corrected electron temperature
         rho0_corr    = corr_neg_dens(eq(var_rho,0,0,0,1))  ! corrected density
 
-        dT0_i_corr_dT= dcorr_neg_temp_dT(eq(var_Ti,0,0,0,1))   ! derivative of corrected ion temperature
-        dT0_e_corr_dT= dcorr_neg_temp_dT(eq(var_Te,0,0,0,1))   ! derivative of corrected electron temperature
+        dT0_i_corr_dT= dcorr_neg_temp_dT(2.d0*eq(var_Ti,0,0,0,1))   ! derivative of corrected ion temperature
+        dT0_e_corr_dT= dcorr_neg_temp_dT(2.d0*eq(var_Te,0,0,0,1))   ! derivative of corrected electron temperature
         drho0_corr_dn= dcorr_neg_dens_drho(eq(var_rho,0,0,0,1)) ! dericative of corrected density
 
         T0_e_corr_eV = T0_e_corr/(EL_CHG*MU_ZERO*central_density*1.d20) ! electron temperature in eV
