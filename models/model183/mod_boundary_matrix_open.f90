@@ -376,10 +376,11 @@ do ms=1,n_gauss
       abs_ndotB = abs(bdotn_normalized) + s_min                   ! heat flux: |b.n| plus minimum-angle floor
       g_rho     = a_bohm*abs(bdotn_normalized) + s_min            ! particle flux: wall factor, see a_bohm
       if (var_T .le. 0) then                                      ! 2T: temperature factor of the Ti, Te heat flux rows
-        Ti_local  = corr_neg_temp(Ti0_interp(mp,ms))
-        dTi_local = dcorr_neg_temp_dT(Ti0_interp(mp,ms))
-        Te_local  = corr_neg_temp(Te0_interp(mp,ms))
-        dTe_local = dcorr_neg_temp_dT(Te0_interp(mp,ms))
+        ! corr_neg_temp is defined for T = Ti + Te: per species T_s,corr = corr_neg_temp(2*T_s)/2 (as model 600)
+        Ti_local  = corr_neg_temp(2.d0*Ti0_interp(mp,ms))/2.d0
+        dTi_local = dcorr_neg_temp_dT(2.d0*Ti0_interp(mp,ms))
+        Te_local  = corr_neg_temp(2.d0*Te0_interp(mp,ms))/2.d0
+        dTe_local = dcorr_neg_temp_dT(2.d0*Te0_interp(mp,ms))
       endif
     else
       rho_local = 0.d0
