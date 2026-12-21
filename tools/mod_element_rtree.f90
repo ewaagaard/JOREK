@@ -8,7 +8,7 @@ public populate_element_rtree, nearby_elements, elements_containing_point, rtree
 
 logical :: rtree_initialized = .false.
 integer, parameter :: tree_slices = n_plane
-integer, parameter :: n_between = 16
+integer, parameter :: n_phi_slabs = 128 !< Boxes per element and period in the 3D tree
 
 #if STELLARATOR_MODEL
 integer, parameter :: ND = 3
@@ -183,346 +183,24 @@ subroutine populate_element_rtree_2D(node_list, element_list)
 
   end subroutine populate_element_rtree_2D
 
-recursive subroutine get_element_critical_planes(node_list, element_list, i_elm, planes_out)
-   use data_structure, only: type_node_list, type_element_list
-   use mod_interp,     only: interp_RZP
-   use constants,      only: PI
-   implicit none
-
-   ! --- Arguments ---
-   type(type_node_list),    intent(in) :: node_list
-   type(type_element_list), intent(in) :: element_list
-   integer,                 intent(in) :: i_elm
-   real*8, allocatable,    intent(out) :: planes_out(:)
-
-   ! --- Local Parameters ---
-   real*8, parameter :: tol_res  = 1d-15      ! Tolerance for gradient (Residual)
-   real*8, parameter :: max_step = 0.2d0      ! Max Newton step size (Damping)
-   integer, parameter :: max_iter = 10
-   integer, parameter :: n_guesses_phi = n_coord_tor * n_coord_period * 2   ! Grid resolution for 1D scan
-   integer, parameter :: n_guesses_st  = 5                                  ! Grid resolution for s/t in 2D scan
-   integer, parameter :: n_guesses_phi_2d = 10                              ! Grid resolution for phi in 2D scan
-
-   ! --- Local Variables ---
-   integer :: i, j, k, n_found, iface, icorner, ig_phi, ig_s, ig_t
-   real*8  :: period, phi, s, t, delta_sub, val_start, val_end
-   real*8, allocatable :: temp_planes(:)
-
-   ! Bracketing variables for 1D
-   real*8  :: dphi_grid, phi_L, phi_R, phi_M, val_L, val_R, val_M, seed_guess, dst_grid, st_seed
-   logical :: check_L, check_R
-
-   ! Interp variables
-   real*8 :: R, R_s, R_t, R_p, R_st, R_ss, R_tt, R_sp, R_tp, R_pp
-   real*8 :: Z, Z_s, Z_t, Z_p, Z_st, Z_ss, Z_tt, Z_sp, Z_tp, Z_pp
-
-   allocate(temp_planes(64))
-
-   period = 2.0d0 * PI / real(n_coord_period, 8)
-   n_found = 0
-
-   ! Always add domain boundaries (start)
-   call add_unique_plane(0.0d0)
-
-   ! =========================================================================
-   !  Loop over Target Functions: k=1 (R), k=2 (Z)
-   ! =========================================================================
-   do k = 1, 2
-      ! Loop over Corners (s,t) = (0,0), (1,0), (0,1), (1,1)
-      do icorner = 1, 4
-         if (icorner == 1) then
-            s = 0.0d0; t = 0.0d0
-         else if (icorner == 2) then
-            s = 1.0d0; t = 0.0d0
-         else if (icorner == 3) then
-            s = 0.0d0; t = 1.0d0
-         else
-            s = 1.0d0; t = 1.0d0
-         end if
-
-         ! Grid Search / Seeding for Newton
-         ! We seed periodically to catch all critical points
-         dphi_grid = period / real(n_guesses_phi, 8)
-         do ig_phi = 0, n_guesses_phi - 1
-            seed_guess = real(ig_phi, 8) * dphi_grid
-            call solve_newton_1d(k, s, t, seed_guess)
-         end do
-      end do
-      
-      ! Loop over Faces (2D Newton) - refactored to reduce duplication
-      dst_grid = 1.0d0 / real(n_guesses_st, 8)
-
-      dphi_grid = period / real(n_guesses_phi_2d, 8)
-
-      do iface = 1, 2
-         do ig_s = 0, n_guesses_st - 1
-            st_seed = (real(ig_s, 8) + 0.5d0) * dst_grid
-            do ig_phi = 0, n_guesses_phi_2d - 1
-               seed_guess = real(ig_phi, 8) * dphi_grid
-               call solve_newton_2d(k, 1, real(iface - 1, 8), st_seed, seed_guess) ! s_fixed
-               call solve_newton_2d(k, 2, real(iface - 1, 8), st_seed, seed_guess) ! t_fixed
-            end do
-         end do
-      end do
-
-      end do
-
-   ! --- Final Sort and Pack ---
-   call sort(temp_planes(1:n_found), n_found)
-
-   ! Ensure space for one more
-   if (n_found + 1 > size(temp_planes)) call resize_temp_planes()
-   n_found = n_found + 1
-   temp_planes(n_found) = period 
-
-   allocate(planes_out(n_found + n_between * (n_found - 1)))
-
-   ! Standard Intervals
-   k = 0
-   do i = 1, n_found - 1
-      k = k + 1
-      planes_out(k) = temp_planes(i)
-      if (n_between > 0) then
-         val_start = temp_planes(i)
-         val_end   = temp_planes(i+1)
-         delta_sub = val_end - val_start
-         ! Only add intermediate planes if there is enough space
-         if (delta_sub > 1d-10) then
-            delta_sub = delta_sub / real(n_between + 1, 8)
-            do j = 1, n_between
-               k = k + 1
-               planes_out(k) = val_start + real(j, 8) * delta_sub
-            end do
-         end if
-      end if
-   end do
-   ! Add the last plane (period)
-   planes_out(k+1) = temp_planes(n_found)
-
-   ! shrink to size
-   if (k + 1 < size(planes_out)) then
-      planes_out = planes_out(1:k+1)
-   end if
-
-   contains
-
-   ! =========================================================================
-   !  Solver: 1D Bounded Newton
-   !  Finds root of R_p or Z_p starting from p_seed
-   ! =========================================================================
-   subroutine solve_newton_1d(comp, s_fix, t_fix, p_in)
-      integer, intent(in) :: comp ! 1=R, 2=Z
-      real*8, intent(in) :: s_fix, t_fix, p_in
-      
-      real*8 :: p_curr, delta, d1, d2
-      integer :: iter
-
-      p_curr = p_in
-      
-      do iter = 1, max_iter
-         call interp_RZP(node_list, element_list, i_elm, s_fix, t_fix, p_curr, &
-                           R, R_s, R_t, R_p, R_st, R_ss, R_tt, R_sp, R_tp, R_pp, &
-                           Z, Z_s, Z_t, Z_p, Z_st, Z_ss, Z_tt, Z_sp, Z_tp, Z_pp)
-                           
-         if (comp == 1) then
-            d1 = R_p
-            d2 = R_pp
-         else
-            d1 = Z_p
-            d2 = Z_pp
-         endif
-         
-         ! Check convergence (residual)
-         if (abs(d1) < tol_res) exit
-         
-         ! Safety for division (d2 approx 0)
-         if (abs(d2) < 1d-9) d2 = sign(1d-9, d2)
-         
-         delta = d1 / d2
-         
-         ! Damping / Limiting
-         if (abs(delta) > max_step) delta = sign(max_step, delta)
-         
-         p_curr = p_curr - delta
-      end do
-      
-      ! Add result to unique planes (handles normalization)
-      call add_unique_plane(p_curr)
-      
-   end subroutine solve_newton_1d
-
-   ! =========================================================================
-   !  Solver: 2D Newton for Faces
-   !  Solves { R_p=0, R_t=0 } or { Z_p=0, Z_t=0 } (if s fixed)
-   !  Solves { R_p=0, R_s=0 } or { Z_p=0, Z_s=0 } (if t fixed)
-   ! =========================================================================
-   subroutine solve_newton_2d(comp, type, fix_val, var_seed, p_seed)
-      integer, intent(in) :: comp ! 1=R, 2=Z
-      integer, intent(in) :: type ! 1=s_fixed (vary t,p), 2=t_fixed (vary s,p)
-      real*8, intent(in)  :: fix_val, var_seed, p_seed
-      
-      real*8 :: p_curr, var_curr
-      real*8 :: J11, J12, J21, J22, det, invJ11, invJ12, invJ21, invJ22
-      real*8 :: F1, F2, d_var, d_p
-      real*8 :: s_loc, t_loc
-      integer :: iter
-      
-      p_curr = p_seed
-      var_curr = var_seed
-      
-      do iter = 1, max_iter
-         if (type == 1) then ! s fixed
-            s_loc = fix_val
-            t_loc = var_curr
-         else ! t fixed
-            s_loc = var_curr
-            t_loc = fix_val
-         endif
-         
-         ! Enforce bounds on s/t [0,1]
-         if (var_curr < 0.0d0) var_curr = 0.0d0
-         if (var_curr > 1.0d0) var_curr = 1.0d0
-
-         call interp_RZP(node_list, element_list, i_elm, s_loc, t_loc, p_curr, &
-                           R, R_s, R_t, R_p, R_st, R_ss, R_tt, R_sp, R_tp, R_pp, &
-                           Z, Z_s, Z_t, Z_p, Z_st, Z_ss, Z_tt, Z_sp, Z_tp, Z_pp)
-         
-         ! We want to find critical point wrt Phi AND the varying coordinate (s or t)
-         ! So we solve Gradient = 0.
-         ! Variables: x = [var, p]
-         
-         if (comp == 1) then ! R
-            if (type == 1) then ! vary t, p
-               F1 = R_t
-               F2 = R_p
-               ! Jacobian d(F1,F2)/d(t,p)
-               J11 = R_tt
-               J12 = R_tp
-               J21 = R_tp
-               J22 = R_pp
-            else ! vary s, p
-               F1 = R_s
-               F2 = R_p
-               ! Jacobian d(F1,F2)/d(s,p)
-               J11 = R_ss
-               J12 = R_sp
-               J21 = R_sp
-               J22 = R_pp
-            endif
-         else ! Z
-            if (type == 1) then ! vary t, p
-               F1 = Z_t
-               F2 = Z_p
-               ! Jacobian
-               J11 = Z_tt
-               J12 = Z_tp
-               J21 = Z_tp
-               J22 = Z_pp
-            else ! vary s, p
-               F1 = Z_s
-               F2 = Z_p
-               ! Jacobian
-               J11 = Z_ss
-               J12 = Z_sp
-               J21 = Z_sp
-               J22 = Z_pp
-            endif
-         endif
-         
-         ! Check Convergence
-         if (sqrt(F1**2 + F2**2) < tol_res) exit
-         
-         ! Solve J * d = F
-         det = J11*J22 - J12*J21
-         if (abs(det) < 1d-12) det = sign(1d-12, det)
-         
-         invJ11 =  J22 / det
-         invJ12 = -J12 / det
-         invJ21 = -J21 / det
-         invJ22 =  J11 / det
-         
-         d_var = invJ11 * F1 + invJ12 * F2
-         d_p   = invJ21 * F1 + invJ22 * F2
-         
-         ! Damping
-         if (abs(d_var) > max_step) d_var = sign(max_step, d_var)
-         if (abs(d_p)   > max_step) d_p   = sign(max_step, d_p)
-         
-         var_curr = var_curr - d_var
-         p_curr   = p_curr   - d_p
-      end do
-      
-      ! Add result
-      call add_unique_plane(p_curr)
-
-   end subroutine solve_newton_2d
-
-   ! =========================================================================
-   !  Utility: Add Unique Plane
-   ! =========================================================================
-   subroutine add_unique_plane(p_in)
-      real*8, intent(in) :: p_in
-      real*8 :: p_norm
-      integer :: i
-      logical :: dup
-
-      ! Normalize to [0, 2pi)
-      p_norm = p_in - floor(p_in / period) * period
-      
-      dup = .false.
-      do i = 1, n_found
-         if (abs(temp_planes(i) - p_norm) < 1d-4) then
-            dup = .true.; exit
-         endif
-         ! Check wraparound proximity
-         if (abs(temp_planes(i) - (p_norm + period)) < 1d-4 .or. &
-            abs(temp_planes(i) - (p_norm - period)) < 1d-4) then
-            dup = .true.; exit
-         endif
-      end do
-      
-      if (.not. dup) then
-         if (n_found + 1 > size(temp_planes)) call resize_temp_planes()
-         n_found = n_found + 1
-         temp_planes(n_found) = p_norm
-      endif
-   end subroutine add_unique_plane
-
-   ! =========================================================================
-   !  Utility: Resize Temp Planes Array
-   ! =========================================================================
-   subroutine resize_temp_planes()
-      real*8, allocatable :: temp_arr(:)
-      allocate(temp_arr(size(temp_planes) * 2))
-      temp_arr(1:size(temp_planes)) = temp_planes
-      call move_alloc(temp_arr, temp_planes)
-   end subroutine resize_temp_planes
-
-   ! =========================================================================
-   !  Utility: Sort
-   ! =========================================================================
-   subroutine sort(arr, n)
-      real*8, intent(inout) :: arr(:)
-      integer, intent(in) :: n
-      integer :: i, j
-      real*8 :: temp
-      do i = 1, n-1
-         do j = i+1, n
-            if (arr(j) < arr(i)) then
-               temp = arr(i); arr(i) = arr(j); arr(j) = temp
-            end if
-         end do
-      end do
-   end subroutine sort
-
-end subroutine get_element_critical_planes
-
+!> Populate the RTree with boxes in (R, Z, phi): each element gets n_phi_slabs boxes per period of
+!> the grid geometry.
+!>
+!> A box holds the element over its whole slab [phi_j, phi_j + dphi]: for fixed (s,t), linear
+!> interpolation in phi between the two end planes is off by at most max|d2R/dphi2| * dphi**2 / 8.
+!> The union of the exact R,Z extents at the two end planes (RZP_minmax), enlarged by this pad,
+!> therefore contains the element. max|d2R/dphi2| is bounded by
+!>   sum_k mode_coord(k)**2 * sum_{vertex,dof} |x(k,dof) * size| * max|basis function|.
+!> No search for extrema in phi is needed, so no extremum can be missed.
+!>
 !> Only one call to this routine can be made simultaneously! It uses a static
 subroutine populate_element_rtree_3D(node_list, element_list)
   use iso_c_binding
   use constants, only: PI
+  use phys_module, only: mode_coord
+  use mod_basisfunctions, only: basisfunctions
   use mpi
-  
+
   type(type_node_list),    intent(in) :: node_list
   type(type_element_list), intent(in) :: element_list
 
@@ -535,12 +213,29 @@ subroutine populate_element_rtree_3D(node_list, element_list)
   type(type_box_container), allocatable, target :: element_data(:)
 
   ! Local logic variables
-  integer :: i, j, n, num_planes, num_boxes, my_id, ierr
-  real*8, allocatable :: phi_planes(:) ! Array to hold critical angles for current element
+  integer :: i, j, k, iv, kf, i_node, n, num_boxes, my_id, ierr
   real*8 :: rmin, rmax, zmin, zmax, rmin_next, rmax_next, zmin_next, zmax_next
-  real*8 :: phi_start, phi_end
+  real*8 :: phi_start, phi_end, period, dphi
+  real*8 :: G(n_vertex_max,n_degrees), G_max(n_vertex_max,n_degrees)
+  real*8 :: coef_bound(2), d2_bound(2), pad(2)   ! (R, Z)
   integer :: idx
   logical :: is_init
+
+  integer, parameter :: n_sample  = 60        ! samples per direction for the maximum of the basis functions
+  real*8,  parameter :: box_slack = 1.d-10    ! [m] round-off between RZP_minmax and interp_RZP
+  real*8,  parameter :: phi_slack = 1.d-9     ! [rad] round-off of phi at 0 and at the period
+
+  period = 2.d0 * PI / real(n_coord_period, 8)
+
+  ! Maximum of |basis function| on the element (sampled, 2 % margin)
+  G_max = 0.d0
+  do i = 0, n_sample
+    do j = 0, n_sample
+      call basisfunctions(real(i,8)/real(n_sample,8), real(j,8)/real(n_sample,8), G)
+      G_max = max(G_max, abs(G))
+    end do
+  end do
+  G_max = 1.02d0 * G_max
 
   n = element_list%n_elements
   n_elms_c = int(n, C_INT)
@@ -562,21 +257,38 @@ subroutine populate_element_rtree_3D(node_list, element_list)
   endif
 
   if (my_id .eq. 0) then
-     write(*,*) "Generating Adaptive RTree Slices..."
+     write(*,*) "Generating RTree phi slabs..."
   endif
 
   ! Loop over all elements
   !$omp parallel do default(shared) &
-  !$omp private(i, j, phi_planes, num_planes, num_boxes, rmin, rmax, zmin, zmax) &
+  !$omp private(i, j, k, iv, kf, i_node, num_boxes, rmin, rmax, zmin, zmax) &
   !$omp private(rmin_next, rmax_next, zmin_next, zmax_next, phi_start, phi_end, idx) &
+  !$omp private(coef_bound, d2_bound, pad, dphi) &
   !$omp schedule(dynamic)
   do i = 1, n
-      call get_element_critical_planes(node_list, element_list, i, phi_planes)
-      ! For testing, use uniform planes
-      
-      num_planes = size(phi_planes)
-      num_boxes  = num_planes - 1
-      
+      ! -----------------------------------------------------------------------
+      ! STEP 1: Bound of |d2R/dphi2|, |d2Z/dphi2| on this element -> pad of the boxes
+      ! -----------------------------------------------------------------------
+      d2_bound = 0.d0
+      do k = 2, n_coord_tor
+        coef_bound = 0.d0
+        do iv = 1, n_vertex_max
+          i_node = element_list%element(i)%vertex(iv)
+          do kf = 1, n_degrees
+            coef_bound = coef_bound + abs(node_list%node(i_node)%x(k,kf,1:2) * element_list%element(i)%size(iv,kf)) * G_max(iv,kf)
+          end do
+        end do
+        d2_bound = d2_bound + real(mode_coord(k),8)**2 * coef_bound
+      end do
+
+      ! An element that does not depend on phi needs one box only
+      num_boxes = n_phi_slabs
+      if (all(d2_bound .eq. 0.d0)) num_boxes = 1
+
+      dphi = period / real(num_boxes, 8)
+      pad  = d2_bound * dphi**2 / 8.d0 + box_slack
+
       ! Store size for C interface
       sizes_c(i) = int(num_boxes, C_INT)
       
@@ -585,42 +297,43 @@ subroutine populate_element_rtree_3D(node_list, element_list)
       allocate(element_data(i)%max_vals(num_boxes * ND))
 
       ! -----------------------------------------------------------------------
-      ! STEP 2: Calculate Bounding Boxes between planes
+      ! STEP 2: Calculate Bounding Boxes of the phi slabs
       ! -----------------------------------------------------------------------
-      
+
       ! Pre-calculate initial plane Min/Max R/Z
-      call RZP_minmax(node_list, element_list, i, phi_planes(1), &
+      phi_start = 0.d0
+      call RZP_minmax(node_list, element_list, i, phi_start, &
                                 rmin, rmax, zmin, zmax)
 
       do j = 1, num_boxes
-          phi_start = phi_planes(j)
-          phi_end   = phi_planes(j+1)
+          phi_start = real(j-1, 8) * dphi
+          phi_end   = real(j, 8) * dphi
+          if (j .eq. num_boxes) phi_end = period
 
           ! Calculate R/Z min/max at the NEXT plane
-          call RZP_minmax(node_list, element_list, i, phi_planes(j+1), &
+          call RZP_minmax(node_list, element_list, i, phi_end, &
                                     rmin_next, rmax_next, zmin_next, zmax_next)
 
-          idx = (j - 1) * ND 
+          ! The first and the last box take the round-off of phi at 0 and at the period
+          if (j .eq. 1)         phi_start = - phi_slack
+          if (j .eq. num_boxes) phi_end   = period + phi_slack
 
-          ! Min Coordinate (R, Z, Phi)
-          ! Note: We take the min of the R/Z values at both ends of the slice
-          ! (Assuming linear or monotonic interpolation between critical planes)
-          element_data(i)%min_vals(idx + 1) = real(min(rmin, rmin_next), C_DOUBLE)
-          element_data(i)%min_vals(idx + 2) = real(min(zmin, zmin_next), C_DOUBLE)
+          idx = (j - 1) * ND
+
+          ! Min Coordinate (R, Z, Phi): extent at both ends of the slab, enlarged by the pad
+          element_data(i)%min_vals(idx + 1) = real(min(rmin, rmin_next) - pad(1), C_DOUBLE)
+          element_data(i)%min_vals(idx + 2) = real(min(zmin, zmin_next) - pad(2), C_DOUBLE)
           element_data(i)%min_vals(idx + 3) = real(phi_start, C_DOUBLE)
 
           ! Max Coordinate (R, Z, Phi)
-          element_data(i)%max_vals(idx + 1) = real(max(rmax, rmax_next), C_DOUBLE)
-          element_data(i)%max_vals(idx + 2) = real(max(zmax, zmax_next), C_DOUBLE)
+          element_data(i)%max_vals(idx + 1) = real(max(rmax, rmax_next) + pad(1), C_DOUBLE)
+          element_data(i)%max_vals(idx + 2) = real(max(zmax, zmax_next) + pad(2), C_DOUBLE)
           element_data(i)%max_vals(idx + 3) = real(phi_end, C_DOUBLE)
 
           ! Move next to current for the next iteration
           rmin = rmin_next; rmax = rmax_next
           zmin = zmin_next; zmax = zmax_next
       end do
-
-      ! Clean up the temporary planes array for this element
-      if (allocated(phi_planes)) deallocate(phi_planes)
 
       ! -----------------------------------------------------------------------
       ! STEP 3: Assign C Pointers
